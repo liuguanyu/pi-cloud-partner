@@ -21,6 +21,9 @@ import (
 // 实测 lab.leon82.com 链路空闲 130s 不断，30s 心跳留足了余量。
 const heartbeatInterval = 30 * time.Second
 
+// Bridge 定期发送应用层心跳，90 秒没有收到消息就关闭连接。
+const bridgeReadIdleMax = 90 * time.Second
+
 // handleSSE 是手机下行：一条连接承载该 pair 下所有任务的事件（多路复用）。
 //
 // 为什么不用 Last-Event-ID：它只能带一个值，而我们是 per-task 游标。
@@ -200,11 +203,13 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// 上行读循环
+	// coder/websocket 在读取超时时关闭连接，复用正常的注销流程。
 	readErrCh := make(chan error, 1)
 	go func() {
 		for {
-			in, err := readEnvelope(ctx, conn)
+			readCtx, cancelRead := context.WithTimeout(ctx, bridgeReadIdleMax)
+			in, err := readEnvelope(readCtx, conn)
+			cancelRead()
 			if err != nil {
 				readErrCh <- err
 				return
@@ -215,6 +220,7 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 
 	select {
 	case <-ctx.Done():
+	case <-bridge.Done():
 	case err := <-writeErrCh:
 		s.cfg.Log.Info("bridge write closed", "device", dev.ID.String(), "err", err)
 	case err := <-readErrCh:

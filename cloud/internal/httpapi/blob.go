@@ -251,8 +251,12 @@ func (s *Server) handleBlobURL(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	if blob.PairID != pair.ID {
-		writeErr(w, http.StatusForbidden, "forbidden", "该文件不属于当前配对")
+	// 归属校验锚定 device 而不是 pair：pair 换代后（webview 清存储/重配对），
+	// 旧任务里的文件（如 pcp_send 发过的截图）仍要能预览，与 /api/tasks、
+	// /api/history 的 device 锚定保持一致（否则就是 403，实测踩过）。
+	blobPair, err := s.cfg.Store.PairByID(r.Context(), blob.PairID)
+	if err != nil || blobPair.DeviceID != pair.DeviceID {
+		writeErr(w, http.StatusForbidden, "forbidden", "该文件不属于当前设备")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

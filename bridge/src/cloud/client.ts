@@ -50,6 +50,8 @@ export class CloudClient {
   #heartbeat: ReturnType<typeof setInterval> | null = null;
   #attempt = 0;
   #welcome: BridgeWelcome | null = null;
+  /** 最近一次收到任何字节（数据帧/pong）的时间，供活性看门狗判定 */
+  #lastSeen = 0;
 
   constructor(opts: CloudClientOptions) {
     this.#opts = opts;
@@ -204,6 +206,7 @@ export class CloudClient {
     this.#setStatus("online", `serverTime=${welcome.serverTime}`);
 
     ws.on("message", (raw: WS.RawData) => {
+      this.#lastSeen = Date.now();
       let env: Envelope;
       try {
         env = JSON.parse(String(raw)) as Envelope;
@@ -212,6 +215,13 @@ export class CloudClient {
       }
       if (env.type === "bridge.welcome") return;
       this.#opts.onFrame(env);
+    });
+    // 协议级 ping/pong 也刷新活性（任一方向的协议帧都证明 TCP 双向活着）
+    ws.on("pong", () => {
+      this.#lastSeen = Date.now();
+    });
+    ws.on("ping", () => {
+      this.#lastSeen = Date.now();
     });
 
     this.#startHeartbeat();
@@ -224,9 +234,32 @@ export class CloudClient {
 
   #startHeartbeat(): void {
     this.#clearHeartbeat();
+    const ws = this.#ws;
+    if (!ws) return;
     const interval = this.#opts.heartbeatMs ?? 30_000;
+    this.#lastSeen = Date.now();
     this.#heartbeat = setInterval(() => {
+      if (!ws || ws.readyState !== WS.OPEN) return;
+      // 应用层 ping（更新云端 last_seen）+ 协议级 ping（验证 TCP 双向活性，
+      // 云端的 ws 库会回 pong → on("pong") 刷新 #lastSeen）
       this.send(envelope(Up.ping));
+      try {
+        ws.ping();
+      } catch {
+        /* 连接正在关闭，忽略 */
+      }
+      // 活性看门狗：超过 3 个心跳周期（90s）没收到任何字节
+      // （数据帧 / pong / 协议 ping 都算）→ 判定半开死连接，强制断开重连。
+      // 背景：2026-11-26 实测发现 NAT 表过期可让死连接存活数小时，
+      // 期间下行帧全部写进黑洞；仅靠应用层 ping「能发出去」证明不了链路活着。
+      if (Date.now() - this.#lastSeen > interval * 3) {
+        this.#log("活性看门狗：90s 未收到任何字节，强制断开重连", { lastSeenAgoMs: Date.now() - this.#lastSeen });
+        try {
+          ws.terminate();
+        } catch {
+          /* ignore */
+        }
+      }
     }, interval);
   }
 

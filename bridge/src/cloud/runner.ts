@@ -14,7 +14,7 @@
  *   3. 一个 child 同时只跑一个 run，因此 extension_ui_request 天然能归因到 taskId。
  */
 import { basename, extname } from "node:path";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { PiClient, isUiRequest, type PiRecord, type UiRequest } from "../pi/client.ts";
 import { execControl, type ControlResult } from "../control/index.ts";
 import { isWorkspaceBusyByTerminal } from "./busy.ts";
@@ -652,6 +652,9 @@ export class Runner {
   // ── 子进程管理 ──────────────────────────────────────────────
 
   async #ensureChild(workspace: string, sessionId?: string): Promise<Child> {
+    if (!statSync(workspace, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`工作目录不存在或不是目录：${workspace}`);
+    }
     const existing = this.#children.get(workspace);
     if (existing) return existing;
 

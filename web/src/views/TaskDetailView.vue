@@ -49,7 +49,8 @@ watch(queue, (list) => {
 // 不行：那是 bridge 重启造成的，磁盘会话可能停在半截，先重开任务更稳妥
 const resumable = computed(() => {
   const st = props.task?.status;
-  return terminal.value && st !== "interrupted" && st !== "not_started";
+  const reason = props.task?.exitReason;
+  return Boolean(st) && terminal.value && st !== "interrupted" && reason !== "not_started" && reason !== "spawn_failed";
 });
 const canSend = computed(() => (!terminal.value || resumable.value) && draft.value.trim().length > 0);
 const showJump = computed(() => !atBottom.value);
@@ -114,7 +115,10 @@ onMounted(async () => {
 function emptyHint(task: TaskView): string {
   if (!isTerminal(task.status)) return "等待输出…";
   if (task.exitReason === "not_started") {
-    return "任务没有开始：下发时与电脑的连接中断了，重新发一次即可。";
+    return "任务没有开始。请在任务列表刷新工作目录后，重新创建任务。";
+  }
+  if (task.exitReason === "spawn_failed") {
+    return "电脑未能启动 pi。请确认工作目录仍存在，再重新创建任务。";
   }
   if (task.exitReason === "state_lost") {
     return "任务中途与电脑失联，最终状态未同步。";

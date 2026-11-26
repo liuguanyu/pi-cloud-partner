@@ -95,6 +95,11 @@ export class PiClient {
       env: { ...process.env, ...this.#opts.env },
     });
     this.#proc = proc;
+    // spawn 失败会异步发出 error。收敛到 start() 的拒绝，让 runner 报告任务失败。
+    let spawnError: Error | undefined;
+    proc.on("error", (error) => {
+      spawnError = error;
+    });
 
     const reader = createJsonlReader({
       onRecord: (rec) => this.#dispatch(rec as PiRecord),
@@ -126,8 +131,9 @@ export class PiClient {
 
     // 启动是否成功：给一小段时间，若已退出则立刻失败（比等到第一条命令好排查）
     await new Promise((resolve) => setTimeout(resolve, 150));
-    if (this.#exited) {
-      throw new Error(`pi 启动失败：${this.getStderr().trim() || "无 stderr 输出"}`);
+    if (spawnError || this.#exited) {
+      this.#proc = null;
+      throw new Error(`pi 启动失败：${spawnError?.message || this.getStderr().trim() || "无 stderr 输出"}`);
     }
   }
 
