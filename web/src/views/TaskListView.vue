@@ -93,13 +93,29 @@ watch(
   { immediate: true, deep: false },
 );
 
+/**
+ * 手动输入的目录是否在 bridge 扫描到的候选列表里。
+ *
+ * 任务失败的常见原因就是旧目录被改名/删除，而界面对任意字符串都放行——
+ * 用户会拿着死路径反复提交，每次都白跑一趟（实测连提三次）。这里在提交前
+ * 拦住「未知目录」，并要求二次确认。
+ */
+const workspaceKnown = computed(
+  () => !workspace.value || selectableDirs.value.some((d) => d.path === workspace.value),
+);
+/** 已看过警告并坚持提交 */
+const forceSubmit = ref(false);
+/** 从失败任务带回来、但已失效的原目录（仅作提示，不预填输入框） */
+const staleWorkspace = ref("");
+
 const canCreate = computed(
   () =>
     props.primed &&
     props.bridgeOnline &&
     prompt.value.trim().length > 0 &&
     workspace.value.length > 0 &&
-    !uploading.value,
+    !uploading.value &&
+    (workspaceKnown.value || forceSubmit.value),
 );
 
 function pickFiles(): void {
@@ -131,11 +147,13 @@ watch(
   () => props.prefillWorkspace,
   (ws) => {
     if (!ws) return;
-    workspace.value = ws;
-    // 该目录通常已不在白名单里（任务失败的常见原因就是它被改名/删了），
-    // <select> 对不在选项里的值只会渲染成空白。此时切到手输模式，
-    // 让用户能看见原路径并自行改成正确的。
-    if (!selectableDirs.value.some((d) => d.path === ws)) manualMode.value = true;
+    const known = selectableDirs.value.some((d) => d.path === ws);
+    // 目录还能扫到 → 直接预填；已失效 → 不预填（预填只会让人原样再提交一次），
+    // 旧路径放进提示里做参考，输入框留空逼用户重选。
+    manualMode.value = true;
+    workspace.value = known ? ws : "";
+    staleWorkspace.value = known ? "" : ws;
+    forceSubmit.value = false;
     showComposer.value = true;
   },
   { immediate: true },
@@ -236,6 +254,15 @@ function statusLabel(status: string): string {
           autocorrect="off"
           spellcheck="false"
         />
+        <p v-if="staleWorkspace" class="warn-text">
+          原目录 <span class="mono">{{ staleWorkspace }}</span> 已不在候选列表中（可能被改名或删除）。
+          请在 Mac 上确认路径后重新输入或从列表选择。
+        </p>
+        <p v-else-if="!workspaceKnown" class="warn-text">
+          <span class="mono">{{ workspace }}</span> 不在候选列表中。若目录确实存在，等 bridge 下次扫描
+          （≤5 分钟）后它会出现在列表里；否则请先确认路径。
+          <button class="link" @click="forceSubmit = true">仍要提交</button>
+        </p>
         <button v-if="props.dirs.length > 0" class="link" @click="manualMode = !manualMode">
           {{ manualMode ? "从列表选择" : "手动输入路径" }}
         </button>
@@ -338,6 +365,14 @@ function statusLabel(status: string): string {
   cursor: pointer;
 }
 .warn-inline { color: var(--warn); }
+.warn-text {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--warn);
+  word-break: break-all;
+}
+.warn-text .link { margin-left: 2px; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-dim); }
 .check input { width: auto; }
 .actions { display: flex; gap: 10px; }
