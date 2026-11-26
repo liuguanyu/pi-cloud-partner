@@ -29,6 +29,8 @@ const props = defineProps<{
   primed: boolean;
   busy?: boolean;
   error?: string;
+  /** 从失败任务点「重新创建」带过来的目录：打开面板并预填 */
+  prefillWorkspace?: string;
 }>();
 
 interface BlobRef {
@@ -120,6 +122,17 @@ function addAttachment(blob: BlobRef): void {
 function removeAttachment(blobId: string): void {
   attachments.value = attachments.value.filter((item) => item.blobId !== blobId);
 }
+
+/** 从任务详情「重新创建」进来：打开输入面板并预填目录 */
+watch(
+  () => props.prefillWorkspace,
+  (ws) => {
+    if (!ws) return;
+    workspace.value = ws;
+    showComposer.value = true;
+  },
+  { immediate: true },
+);
 
 defineExpose({ addAttachment, setUploading: (v: boolean) => (uploading.value = v), setUploadError: (msg: string) => (uploadError.value = msg) });
 

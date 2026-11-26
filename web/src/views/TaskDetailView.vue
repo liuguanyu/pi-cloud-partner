@@ -23,6 +23,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   back: [];
   steer: [text: string, mode?: "steer" | "follow_up"];
+  /** 任务压根没跑起来（目录不存在 / pi 起不来）→ 用同一目录重建 */
+  recreate: [workspace: string];
   cancel: [];
   answer: [approval: UiRequestPayload & { taskId: string }, decision: "approve" | "deny" | { value: unknown }];
 }>();
@@ -53,6 +55,11 @@ const resumable = computed(() => {
   return Boolean(st) && terminal.value && st !== "interrupted" && reason !== "not_started" && reason !== "spawn_failed";
 });
 const canSend = computed(() => (!terminal.value || resumable.value) && draft.value.trim().length > 0);
+/** 这两个退出原因说明任务从未真正开始：续聊无意义，只能重建 */
+const canRecreate = computed(() => {
+  const reason = props.task?.exitReason;
+  return Boolean(props.task?.workspace) && (reason === "not_started" || reason === "spawn_failed");
+});
 const showJump = computed(() => !atBottom.value);
 
 const BOTTOM_THRESHOLD_PX = 80;
@@ -176,6 +183,17 @@ function send(): void {
         <p v-if="props.task.blocks.length === 0" class="muted center">
           {{ emptyHint(props.task) }}
         </p>
+
+        <!-- 从没跑起来的任务：给一条可操作的路，而不是只让人回列表手动重建 -->
+        <button
+          v-if="canRecreate"
+          class="recreate"
+          :disabled="props.busy"
+          @click="emit('recreate', props.task.workspace)"
+        >
+          <span class="recreate-title">用这个目录重新创建任务</span>
+          <span class="recreate-sub">目录若已改名或删除，请在列表里重新选择</span>
+        </button>
 
         <div v-if="props.task.exitReason" class="exit muted">
           结束原因：{{ props.task.exitReason }}
@@ -303,4 +321,22 @@ footer button { flex: 0 0 auto; padding: 10px 14px; }
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
 }
+.recreate {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  margin: 14px 0 4px;
+  padding: 11px 14px;
+  text-align: left;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: #0e1a29;
+  color: var(--fg);
+  cursor: pointer;
+}
+.recreate:hover { background: #12233a; }
+.recreate:disabled { opacity: 0.5; cursor: not-allowed; }
+.recreate-title { font-size: 13.5px; font-weight: 600; color: var(--accent); }
+.recreate-sub { font-size: 11.5px; color: var(--fg-dim); }
 </style>

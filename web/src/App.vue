@@ -36,6 +36,8 @@ const taskListRef = ref<InstanceType<typeof TaskListView> | null>(null);
  */
 const initialPairCode = ref<string>(new URLSearchParams(location.search).get("code") ?? "");
 const busy = ref(false);
+/** 从失败任务「重新创建」带回来的目录（交给列表页预填输入面板） */
+const prefillWorkspace = ref<string | undefined>(undefined);
 const actionError = ref<string | undefined>(undefined);
 
 window.addEventListener("hashchange", () => {
@@ -156,8 +158,16 @@ async function handleCreate(input: {
 }): Promise<void> {
   await run(async () => {
     const taskId = await actions.startTask(input);
+    // 预填值用完即清：否则同目录第二次「重新创建」时 props 没变化，watcher 不触发
+    prefillWorkspace.value = undefined;
     go(`#/t/${encodeURIComponent(taskId)}`);
   });
+}
+
+/** 任务因目录不存在/pi 起不来而没跑起来：回列表并用原目录预填，改完一键发。 */
+function handleRecreate(workspace: string): void {
+  prefillWorkspace.value = workspace;
+  go("#/");
 }
 
 async function handleAnswer(
@@ -213,6 +223,7 @@ async function handleAnswer(
         :error="actionError"
         @back="go('#/')"
         @steer="(text, mode) => run(() => actions.steerTask(activeTaskId!, text, mode ?? 'steer'))"
+        @recreate="handleRecreate"
         @cancel="run(() => actions.cancelTask(activeTaskId!))"
         @answer="handleAnswer"
       />
@@ -229,6 +240,7 @@ async function handleAnswer(
         ref="taskListRef"
         @create="handleCreate"
         @upload="handleUpload"
+        :prefill-workspace="prefillWorkspace"
         @open="(taskId) => go(`#/t/${encodeURIComponent(taskId)}`)"
       />
     </template>
