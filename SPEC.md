@@ -444,3 +444,15 @@ store 不变量：一个 device 同时**只有一个 active pair**（`CreatePair
 
 **2026-11-12 已上线**：`https://lab.leon82.com`（Go 服务 systemd 常驻 + Vue 静态站 + WSS/SSE 经 nginx）。
 生产环境真机（Playwright）走通：粘贴令牌 → 配对码 → PC 批准 → 建任务 → 审批弹层 → 本机落盘 → settled。
+
+**长连接必须双向活性检测（2026-11-26 实测事故）**
+
+bridge↔cloud 的 WSS 出现过存活 **4.76 小时**的半开死连接：NAT 表过期让 TCP
+无声掐断，两端都察觉不到——bridge 的 `ws.send` 写进内核缓冲照样"成功"，
+云端 `conn.Read` 挂死不返回错误。期间 `task.start` 写进黑洞被丢弃，任务被判
+`not_started`，而手机界面一直显示 bridge 在线。
+
+- 云端：读循环 90s 读超时（任何入站帧重置）+ 主 select 监听 `bridge.Done()`
+- bridge：心跳里带协议级 `ws.ping()`，并用「90s 内是否收到任何字节」看门狗兜底
+- 配套：`spawn` 必须挂 `error` 监听（否则 ENOENT 直接崩进程、连带杀掉所有任务）；
+  任务下发前校验 workspace 存在
