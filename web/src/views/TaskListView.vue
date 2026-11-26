@@ -84,6 +84,9 @@ watch(workspace, () => {
 watch(
   () => props.workspaces,
   (list) => {
+    // 手动输入模式（或从失败任务带过来的自定义路径）不要被白名单回填覆盖，
+    // 否则用户刚填/刚预填的路径会瞬间被打回默认值（实测踩过）
+    if (manualMode.value) return;
     if (!workspace.value && list.length > 0) workspace.value = list[0] as string;
     if (workspace.value && !list.includes(workspace.value)) workspace.value = list[0] ?? "";
   },
@@ -129,6 +132,10 @@ watch(
   (ws) => {
     if (!ws) return;
     workspace.value = ws;
+    // 该目录通常已不在白名单里（任务失败的常见原因就是它被改名/删了），
+    // <select> 对不在选项里的值只会渲染成空白。此时切到手输模式，
+    // 让用户能看见原路径并自行改成正确的。
+    if (!selectableDirs.value.some((d) => d.path === ws)) manualMode.value = true;
     showComposer.value = true;
   },
   { immediate: true },
@@ -215,7 +222,7 @@ function statusLabel(status: string): string {
           工作目录
           <span v-if="props.dirs.length === 0" class="warn-inline">（尚未同步到目录列表，可手动输入）</span>
         </span>
-        <select v-model="workspace">
+        <select v-if="!manualMode" v-model="workspace">
           <option v-for="dir in selectableDirs" :key="dir.path" :value="dir.path">
             {{ dirLabel(dir) }}
           </option>
