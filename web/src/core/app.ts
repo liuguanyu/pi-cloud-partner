@@ -41,6 +41,8 @@ export interface AppState {
   models: string[];
   defaultModel?: string;
   bridgeOnline: boolean;
+  /** 每次检测到「回放补不全」就 +1，供页面据此从磁盘重拉历史 */
+  gapTick: number;
   capacity?: Capacity;
   pairs: PairView[];
   credentials: StoredCredentials;
@@ -96,6 +98,8 @@ export class AppController {
   /** /model 查询的 SSE 应答等待器；同一时刻只允许一个查询 */
   #modelWaiter: { resolve: (text: string) => void; timer: ReturnType<typeof setTimeout> } | null = null;
   #bridgeOnline = false;
+  /** 回放缺口计数：SSE 断太久时 ring 已经滚掉中间帧，必须从磁盘重拉 */
+  #gapTick = 0;
   #capacity: Capacity | undefined;
   #pairs: PairView[] = [];
   #listeners = new Set<() => void>();
@@ -130,6 +134,7 @@ export class AppController {
       models: this.#models,
       defaultModel: this.#defaultModel,
       bridgeOnline: this.#bridgeOnline,
+      gapTick: this.#gapTick,
       pairs: this.#pairs,
       credentials: this.#creds.load(),
     };
@@ -356,6 +361,14 @@ export class AppController {
           this.store.reset();
         }
 
+        // 回放补不全（断线期间产生的帧已被 ring 挤掉）：
+        // 直接丢弃游标，并让页面从磁盘重拉——否则手机上是一段静默空白。
+        if (payload.gap) {
+          console.warn("[pcp] 回放存在缺口，改为从磁盘重拉历史");
+          this.#cursors = {};
+          this.#gapTick += 1;
+          this.store.resetHistory();
+        }
         this.#bootId = boot || this.#bootId;
         this.store.ingestHello(payload);
         this.#bridgeOnline = payload.bridgeOn;
@@ -625,7 +638,11 @@ export class AppController {
     const { pairToken, pairId } = this.#creds.load();
     if (!pairToken || !pairId) return;
     const task = this.store.snapshot().byId[taskId];
-    if (refresh && (!task?.handoff || !isTerminal(task.status))) return;
+    if (refresh) {
+      if (!task) return;
+      // 普通任务在运行中不重拉（会与实时流重复）；交接任务随时可以
+      if (!task.handoff && !isTerminal(task.status)) return;
+    }
     if (!refresh && task?.historyLoaded) return;
     try {
       await this.#api.history(pairToken, pairId, taskId, refresh ? task?.historyRevision : undefined);

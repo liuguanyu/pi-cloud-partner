@@ -60,7 +60,8 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	// 1) 先补缺口，再进入实时流。顺序不能反，否则新事件会插到回放前面。
-	for _, frame := range s.cfg.Hub.Resume(pair.ID, cursors) {
+	resume := s.cfg.Hub.Resume(pair.ID, cursors)
+	for _, frame := range resume.Frames {
 		if err := writeSSE(w, flusher, frame); err != nil {
 			return
 		}
@@ -73,6 +74,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		"bridgeOn": s.cfg.Hub.Online(pair.DeviceID),
 		"serverTS": s.cfg.Now(),
 		"bootId":   s.bootID,
+		// gap=true：有任务的游标已超出 ring 范围，回放补不全。
+		// 手机收到后应从磁盘重拉历史，否则只能看到一段静默空白。
+		"gap": resume.Gap,
 	})
 	if _, err := fmt.Fprintf(w, "event: stream.hello\ndata: %s\n\n", helloPayload); err != nil {
 		return

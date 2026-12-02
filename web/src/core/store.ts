@@ -144,6 +144,20 @@ export class TaskStore {
     this.#touch(true);
   }
 
+  /**
+   * 只把历史标记为「需要重拉」，不清任务列表。
+   *
+   * 用于 SSE 回放出现缺口（断线太久，中间帧已被 ring 挤掉）：任务元数据仍然
+   * 有效，但 blocks 可能是残缺的，页面应重新从磁盘拉一次。
+   */
+  resetHistory(): void {
+    for (const task of this.#tasks.values()) {
+      task.historyLoaded = false;
+      task.historyRevision = undefined;
+    }
+    this.#touch(true);
+  }
+
   // ── 归约 ────────────────────────────────────────────────────
 
   ingestHello(payload: StreamHelloPayload): void {
@@ -239,7 +253,17 @@ export class TaskStore {
           existing.exitReason = undefined;
           existing.settledAt = undefined;
         }
-        // 不要用摘要覆盖实时状态（SSE 更新鲜）
+        // 但反方向必须允许：SSE 可能半开死掉（实测），手机就会永远停在旧的
+        // 非终态上——既看不到新内容，也不会去重拉历史。摘要来自库里（权威），
+        // 当它说“已结束”而本地还认为在跑时，采纳摘要。
+        if (isTerminal(s.status) && !isTerminal(existing.status)) {
+          existing.status = s.status;
+          if (s.exitReason) existing.exitReason = s.exitReason;
+          if (s.settledAt) existing.settledAt = s.settledAt;
+          this.#closeDanglingTools(existing);
+          continue;
+        }
+        // 其余情况不要用摘要覆盖实时状态（SSE 更新鲜）
         continue;
       }
       this.#tasks.set(s.taskId, {

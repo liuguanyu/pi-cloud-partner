@@ -118,6 +118,17 @@ watch(
   },
 );
 
+// SSE 回放补不全（断线太久，中间帧被 ring 挤掉）：直接重拉当前任务的历史。
+watch(
+  () => state.value.gapTick,
+  (tick) => {
+    if (!tick) return;
+    const taskId = activeTask.value?.taskId;
+    if (!taskId) return;
+    void run(() => actions.loadHistory(taskId, true));
+  },
+);
+
 onMounted(() => {
   if (initialPairCode.value) {
     const cleaned = location.pathname + location.hash;

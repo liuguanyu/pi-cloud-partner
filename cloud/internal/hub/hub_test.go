@@ -68,10 +68,14 @@ func TestResumeByCursors(t *testing.T) {
 	fa2 := h.Publish(pairID, taskFrame(taskA), protocol.Marshal)
 
 	// 手机说「taskA 我看到 fa1 了，taskB 我一条没看到」
-	frames := h.Resume(pairID, map[string]int64{
+	resumed := h.Resume(pairID, map[string]int64{
 		taskA: fa1.Envelope.Seq,
 		taskB: 0,
 	})
+	frames := resumed.Frames
+	if resumed.Gap {
+		t.Fatal("ring 足够覆盖，不应报告 gap")
+	}
 	if len(frames) != 2 {
 		t.Fatalf("应回放 2 帧（A 的第二帧 + B 的全部），实际 %d", len(frames))
 	}
@@ -209,5 +213,28 @@ func TestSweepOnlyIdleUnsubscribed(t *testing.T) {
 	}
 	if h.LastSeq(watched) == 0 {
 		t.Fatal("有订阅的 pair 不该被回收（seq 应保留）")
+	}
+}
+
+// 断线太久导致 ring 已经滚掉中间帧时，必须报告 Gap —— 否则手机只会看到一段
+// 静默空白（实测 SSE 断 40~60 秒就够挤爆 1000 条 delta 帧）。
+func TestResumeReportsGapWhenRingRolled(t *testing.T) {
+	h := hub.New()
+	pairID := model.NewID()
+	task := protocol.RefTask(model.NewID())
+
+	first := h.Publish(pairID, taskFrame(task), protocol.Marshal)
+	for i := 0; i < 1200; i++ { // 超过 ringSize(1000)，把最早那帧挤掉
+		h.Publish(pairID, taskFrame(task), protocol.Marshal)
+	}
+
+	// 客户端还停在最早那一帧：中间已经缺了
+	if got := h.Resume(pairID, map[string]int64{task: first.Envelope.Seq}); !got.Gap {
+		t.Fatal("游标早于 ring 最早帧时必须报告 gap")
+	}
+	// 客户端游标是最新一帧：无需回放，也不算 gap
+	latest := h.LastSeq(pairID)
+	if got := h.Resume(pairID, map[string]int64{task: latest}); got.Gap {
+		t.Fatal("游标最新时不应报告 gap")
 	}
 }

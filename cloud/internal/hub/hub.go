@@ -324,19 +324,44 @@ func (h *Hub) Subscribe(pairID model.ID) (<-chan Frame, func()) {
 }
 
 // Resume 按 per-task 游标回放缺口。cursors 为空表示只回放最近的一小段。
-func (h *Hub) Resume(pairID model.ID, cursors map[string]int64) []Frame {
+// ResumeResult 是一次回放尝试的结果。
+//
+// Gap 表示**无法保证补齐**：某个任务的游标比 ring 里最早那一帧还旧，中间那段
+// 已经被挤掉了。不告诉客户端的话，手机上就是一段静默的空白（实测：SSE 断
+// 40~60 秒就够抷掉 1000 条 delta 帧）。
+type ResumeResult struct {
+	Frames []Frame
+	Gap    bool
+}
+
+func (h *Hub) Resume(pairID model.ID, cursors map[string]int64) ResumeResult {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	ps, ok := h.pairs[pairID]
 	if !ok {
-		return nil
+		return ResumeResult{}
 	}
 	if len(cursors) == 0 {
 		// 没有游标（首次打开 / 换了设备）：回放整个 ring。
 		// 之前只给最近 50 条，会把一条消息从中间截断 ——
 		// 表现为 markdown 里出现未闭合的 ** 与孤立的代码块。
-		return append([]Frame(nil), ps.ring...)
+		return ResumeResult{Frames: append([]Frame(nil), ps.ring...)}
 	}
+
+	var gap bool
+
+	// 缺口判定：seq 是 **pair 级**递增计数器（不是 per-task），所以只能拿
+	// ring 里最旧的一帧做基准。游标比它早，就意味着中间已经有帧被挤掉了。
+	if len(ps.ring) > 0 {
+		ringMin := ps.ring[0].Envelope.Seq
+		for _, cursor := range cursors {
+			if cursor < ringMin-1 {
+				gap = true
+				break
+			}
+		}
+	}
+
 	out := make([]Frame, 0, 64)
 	for _, f := range ps.ring {
 		if f.Envelope.TaskID == "" {
@@ -347,7 +372,7 @@ func (h *Hub) Resume(pairID model.ID, cursors map[string]int64) []Frame {
 			out = append(out, f)
 		}
 	}
-	return out
+	return ResumeResult{Frames: out, Gap: gap}
 }
 
 // LastSeq 返回该 pair 当前最新 seq（用于诊断与健康检查）。

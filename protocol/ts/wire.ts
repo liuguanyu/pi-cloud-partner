@@ -124,6 +124,11 @@ export interface StreamHelloPayload {
   serverTS: number;
   /** 云端进程标识：变了说明 seq 已归零，本地游标必须丢弃 */
   bootId?: string;
+  /**
+   * true = 有任务的游标已超出云端 ring 范围，回放补不全（断线太久）。
+   * 手机必须从磁盘重拉历史，否则会静默丢掉一段内容。
+   */
+  gap?: boolean;
 }
 
 /** 审批请求载荷（云 → 手机），由 bridge 的 extension_ui_request 映射而来 */
