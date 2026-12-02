@@ -90,6 +90,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 async function refreshSessions(): Promise<void> {
   handoffBusy.value = true;
   handoffError.value = "";
+  handoffUrl.value = "";
   try {
     const result = await call<{ sessions: HandoffSession[] }>("/api/local/sessions");
     sessions.value = result.sessions;
@@ -119,6 +120,28 @@ async function handoffSession(): Promise<void> {
   } finally {
     handoffBusy.value = false;
   }
+}
+
+function shortDir(cwd: string): string {
+  const parts = cwd.split("/").filter(Boolean);
+  return parts.slice(-2).join("/") || cwd;
+}
+
+/** 会话名优先，其次目录名，再退到时间。 */
+function sessionTitle(session: HandoffSession): string {
+  if (session.name) return session.name;
+  const parts = session.cwd.split("/").filter(Boolean);
+  return parts[parts.length - 1] || session.sessionId.slice(0, 8);
+}
+
+function relativeTime(ms: number): string {
+  if (!ms) return "时间未知";
+  const diff = Date.now() - ms;
+  if (diff < 60_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  if (diff < 7 * 86_400_000) return `${Math.floor(diff / 86_400_000)} 天前`;
+  return new Date(ms).toLocaleDateString();
 }
 
 async function refreshStatus(): Promise<void> {
@@ -308,26 +331,44 @@ onUnmounted(() => {
       <button class="primary wide" :disabled="busy" @click="startPairing">生成配对码</button>
     </section>
 
-    <section v-if="active" class="card">
+    <section v-if="active" class="card handoff">
       <h2>交接会话到手机</h2>
-      <button type="button" :disabled="handoffBusy" @click="refreshSessions">{{ sessionsLoaded ? '刷新会话' : '查看本机会话' }}</button>
-      <p v-if="sessionsLoaded && !sessions.length" class="muted small">没有可交接的已保存会话。</p>
-      <template v-if="sessions.length">
-        <label class="session-picker">
-          选择会话
-          <select v-model="selectedSession" :disabled="handoffBusy">
-            <option v-for="session in sessions" :key="session.sessionId" :value="session.sessionId">
-              {{ session.name ? session.name + ' · ' : '' }}{{ session.cwd }} · {{ new Date(session.createdAt).toLocaleString() }}
-            </option>
-          </select>
+      <p class="muted small">
+        把 Mac 上的已有会话交给手机：手机能看完整历史，也能接着发消息。
+      </p>
+
+      <button type="button" class="wide ghost-btn" :disabled="handoffBusy" @click="refreshSessions">
+        {{ !sessionsLoaded ? '查看本机会话' : handoffBusy ? '读取中…' : `刷新会话（${sessions.length}）` }}
+      </button>
+
+      <p v-if="sessionsLoaded && !sessions.length" class="muted small empty-hint">
+        没有可交接的会话（只列白名单目录下、有消息记录的会话）。
+      </p>
+
+      <div v-if="sessions.length" class="session-list" role="radiogroup" aria-label="选择要交接的会话">
+        <label v-for="session in sessions" :key="session.sessionId" class="session-row"
+          :class="{ picked: session.sessionId === selectedSession }">
+          <input type="radio" name="handoff-session" :value="session.sessionId"
+            v-model="selectedSession" :disabled="handoffBusy" />
+          <span class="session-main">
+            <span class="session-name">{{ sessionTitle(session) }}</span>
+            <span class="session-sub">{{ shortDir(session.cwd) }} · {{ relativeTime(session.createdAt) }}</span>
+          </span>
         </label>
-        <p class="muted small">在手机续聊前，请退出 Mac 终端里的这个会话。</p>
-        <button type="button" class="primary" :disabled="handoffBusy || !selectedSession" @click="handoffSession">发送到手机</button>
-      </template>
-      <div v-if="handoffUrl" role="status">
-        <p>已交接，可在已配对手机的任务列表中打开。</p>
+      </div>
+
+      <p v-if="sessions.length" class="muted small tip">
+        续聊前请先退出 Mac 终端里的该会话，避免两边同时写入。
+      </p>
+      <button v-if="sessions.length" type="button" class="primary wide"
+        :disabled="handoffBusy || !selectedSession" @click="handoffSession">
+        {{ handoffBusy ? '交接中…' : '发送到手机' }}
+      </button>
+
+      <div v-if="handoffUrl" class="handoff-done" role="status">
+        <p>已交接。手机任务列表里已出现，也可以直接扫下面的码打开。</p>
         <div class="qr" v-html="renderQr(handoffUrl)" />
-        <a :href="handoffUrl">打开会话</a>
+        <a class="handoff-link" :href="handoffUrl">{{ handoffUrl }}</a>
       </div>
       <p v-if="handoffError" class="error" role="alert">{{ handoffError }}</p>
     </section>
@@ -337,8 +378,6 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.session-picker { display: grid; gap: 6px; margin-top: 12px; }
-.session-picker select { width: 100%; min-width: 0; }
 .paired-flash {
   color: #3fb950;
   font-size: 13px;
@@ -363,6 +402,57 @@ header { margin-bottom: 18px; }
   border-radius: 12px;
   padding: 18px 16px;
 }
+.card + .card { margin-top: 12px; }
+
+/* ── 交接会话卡片 ── */
+.handoff h2 { margin-bottom: 6px; }
+.handoff > p.muted.small { line-height: 1.6; }
+.ghost-btn {
+  margin-top: 4px;
+  padding: 9px 14px;
+  font-size: 13px;
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--fg);
+}
+.ghost-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.empty-hint { text-align: center; padding: 14px 8px; margin: 10px 0 0; }
+
+.session-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  max-height: 232px;
+  overflow-y: auto;
+  padding: 2px;
+}
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  cursor: pointer;
+  background: var(--bg);
+  transition: border-color .12s, background .12s;
+}
+.session-row:hover { border-color: #2f4a6d; }
+.session-row.picked { border-color: var(--accent); background: #0e1a29; }
+.session-row input { accent-color: var(--accent); flex: 0 0 auto; margin: 0; }
+.session-main { display: grid; gap: 2px; min-width: 0; }
+.session-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-sub { font-size: 11px; color: var(--fg-dim); overflow-wrap: anywhere; }
+.tip { margin: 10px 0 0; }
+
+.handoff-done { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.handoff-link { display: block; font-size: 11px; color: var(--fg-dim); overflow-wrap: anywhere; }
 .card.ok { border-color: #1c3b24; background: #101f16; }
 .card.attention { border-color: #5a3a17; background: #1f1708; }
 
@@ -382,7 +472,7 @@ p { margin: 0 0 10px; font-size: 13px; }
 
 .actions { display: flex; gap: 10px; margin: 12px 0 8px; }
 .actions button { flex: 1; }
-.wide { width: 100%; margin-top: 6px; }
+.wide { width: 100%; margin-top: 10px; }
 
 .hint { font-size: 11px; text-align: center; margin-top: 10px; }
 .linkrow { display: flex; gap: 8px; margin: 10px 0; }
