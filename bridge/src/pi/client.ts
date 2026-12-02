@@ -300,7 +300,8 @@ export class PiClient {
   }
 
   async getAvailableModels(): Promise<Array<Record<string, unknown>>> {
-    return (await this.send({ type: "get_available_models" })) as Array<Record<string, unknown>>;
+    const result = await this.send({ type: "get_available_models" }) as { models?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>;
+    return Array.isArray(result) ? result : result.models ?? [];
   }
 
   async setModel(provider: string, modelId: string): Promise<unknown> {

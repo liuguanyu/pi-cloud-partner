@@ -609,9 +609,9 @@ func (s *Store) ListAudit(ctx context.Context, pairID model.ID, limit int) ([]mo
 // exit_reason 与 settled_at —— taskId 在续聊时不变，旧的结束标记必须失效。
 func (s *Store) UpsertTask(ctx context.Context, t model.Task) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO tasks (id, pair_id, workspace, workspace_mode, status, title, session_id,
+		`INSERT INTO tasks (id, pair_id, workspace, workspace_mode, status, title, session_id, model,
 		                    started_at, settled_at, exit_reason, blob_count)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON DUPLICATE KEY UPDATE
 		   workspace      = IF(VALUES(workspace) = '',      workspace,      VALUES(workspace)),
 		   workspace_mode = IF(VALUES(workspace_mode) = '', workspace_mode, VALUES(workspace_mode)),
@@ -637,6 +637,9 @@ func modeOrShared(mode string) string {
 	return mode
 }
 
+const taskColumns = `tasks.id, tasks.pair_id, tasks.workspace, tasks.workspace_mode, tasks.status,
+	tasks.title, tasks.session_id, tasks.model, tasks.started_at, tasks.settled_at, tasks.exit_reason, tasks.blob_count`
+
 func (s *Store) TaskByID(ctx context.Context, id model.ID) (model.Task, error) {
 	var (
 		t                model.Task
@@ -645,8 +648,7 @@ func (s *Store) TaskByID(ctx context.Context, id model.ID) (model.Task, error) {
 		started, settled sql.NullInt64
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, pair_id, workspace, workspace_mode, status, title, session_id,
-		        started_at, settled_at, exit_reason, blob_count
+		`SELECT `+taskColumns+`
 		 FROM tasks WHERE id = ?`, id[:]).
 		Scan(&rawID, &rawPair, &t.Workspace, &mode, &t.Status, &t.Title, &t.SessionID, &t.Model,
 			&started, &settled, &t.ExitReason, &t.BlobCount)
@@ -663,8 +665,7 @@ func (s *Store) TaskByID(ctx context.Context, id model.ID) (model.Task, error) {
 
 func (s *Store) TasksByPair(ctx context.Context, pairID model.ID, limit int) ([]model.Task, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, pair_id, workspace, workspace_mode, status, title, session_id,
-		        started_at, settled_at, exit_reason, blob_count
+		`SELECT `+taskColumns+`
 		 FROM tasks WHERE pair_id = ? ORDER BY COALESCE(started_at, 0) DESC LIMIT ?`,
 		pairID[:], limit)
 	if err != nil {
@@ -700,12 +701,10 @@ func (s *Store) TasksByPair(ctx context.Context, pairID model.ID, limit int) ([]
 // 可见性锚定 device：pair 会随重扫码换代，任务不能跟着消失。
 func (s *Store) TasksByDevice(ctx context.Context, deviceID model.ID, limit int) ([]model.Task, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT t.id, t.pair_id, t.workspace, t.workspace_mode, t.status, t.title, t.session_id,
-		        t.started_at, t.settled_at, t.exit_reason, t.blob_count
-		 FROM tasks t
-		 JOIN pairs p ON p.id = t.pair_id
+		`SELECT `+taskColumns+`
+		 FROM tasks JOIN pairs p ON p.id = tasks.pair_id
 		 WHERE p.device_id = ?
-		 ORDER BY COALESCE(t.started_at, 0) DESC
+		 ORDER BY COALESCE(tasks.started_at, 0) DESC
 		 LIMIT ?`,
 		deviceID[:], limit)
 	if err != nil {

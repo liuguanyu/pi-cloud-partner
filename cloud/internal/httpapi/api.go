@@ -31,8 +31,9 @@ type taskStartBody struct {
 }
 
 type taskInputBody struct {
-	Text string `json:"text"`
-	Mode string `json:"mode"` // steer | follow_up
+	Text  string `json:"text"`
+	Mode  string `json:"mode"` // steer | follow_up
+	Model string `json:"model"`
 }
 
 type taskFocusBody struct {
@@ -167,6 +168,10 @@ func (s *Server) handleTaskInput(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "mode 只能是 steer 或 follow_up")
 		return
 	}
+	if body.Model != "" && (mode != "follow_up" || !modelSpecRE.MatchString(body.Model)) {
+		writeErr(w, http.StatusBadRequest, "bad_request", "只能在续聊时选择 provider/model-id 格式的模型")
+		return
+	}
 	taskRef := r.PathValue("taskId")
 	payload := map[string]any{
 		"taskId": taskRef,
@@ -178,14 +183,32 @@ func (s *Server) handleTaskInput(w http.ResponseWriter, r *http.Request) {
 	// 云端（bridge 的内存表重启即失）。不带上，bridge 只能回 unknown_task，
 	// 表现为"点继续没反应"（实测踩过）。
 	if mode == "follow_up" {
-		if id, err := protocol.ParseRef(taskRef, "t"); err == nil {
-			if task, err := s.cfg.Store.TaskByID(r.Context(), id); err == nil {
-				// 归属校验：只能续聊本设备名下的任务
-				if owner, err := s.cfg.Store.PairByID(r.Context(), task.PairID); err == nil && owner.DeviceID == pair.DeviceID {
-					payload["workspace"] = task.Workspace
-					payload["sessionId"] = task.SessionID
-				}
-			}
+		id, err := protocol.ParseRef(taskRef, "t")
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "bad_request", "taskId 格式非法")
+			return
+		}
+		task, err := s.cfg.Store.TaskByID(r.Context(), id)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		owner, err := s.cfg.Store.PairByID(r.Context(), task.PairID)
+		if err != nil || owner.DeviceID != pair.DeviceID {
+			writeErr(w, http.StatusForbidden, "forbidden", "该任务不属于当前设备")
+			return
+		}
+		if body.Model != "" && (!isTerminalStatus(task.Status) || task.SessionID == "") {
+			writeErr(w, http.StatusConflict, "model_switch_unavailable", "请等当前回合结束后再选择模型续聊")
+			return
+		}
+		payload["workspace"] = task.Workspace
+		payload["sessionId"] = task.SessionID
+		if task.Model != "" {
+			payload["previousModel"] = task.Model
+		}
+		if body.Model != "" {
+			payload["model"] = body.Model
 		}
 	}
 
@@ -408,7 +431,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		"sessionId": task.SessionID,
 	}
 	// 任务起始时间：bridge 据此裁剪，避免把同会话里之前几轮一起返回
-	if task.StartedAt != nil {
+	if task.StartedAt != nil && task.ID != handoffTaskID(taskPair.DeviceID, task.SessionID) {
 		payload["sinceMs"] = *task.StartedAt
 	}
 	env, err := protocol.New(protocol.TypeHistoryGet, s.cfg.Now()).WithPayload(payload)

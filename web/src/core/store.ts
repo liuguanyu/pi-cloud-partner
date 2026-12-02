@@ -241,6 +241,7 @@ export class TaskStore {
         title: s.title,
         workspace: s.workspace,
         isolation: s.isolation,
+        model: s.model,
         status: s.status,
         cursor: 0,
         startedAt: s.startedAt,
@@ -411,6 +412,11 @@ export class TaskStore {
             task.blocks.push({ kind: "user", text });
           }
         }
+        break;
+      }
+      case "pcp_input_error": {
+        if (typeof rec.text === "string") this.removeOptimisticUserMessage(taskId, rec.text);
+        task.blocks.push({ kind: "text", text: `续聊失败：${String(rec.message ?? "未知错误")}` });
         break;
       }
       case "pcp_artifact": {

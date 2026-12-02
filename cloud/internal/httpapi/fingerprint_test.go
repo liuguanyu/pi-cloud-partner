@@ -160,7 +160,7 @@ func TestFollowUpCarriesSessionContext(t *testing.T) {
 	taskID := model.NewID()
 	if err := e.store.UpsertTask(context.Background(), model.Task{
 		ID: taskID, PairID: pairID, Workspace: "/work/a", Status: "settled",
-		Title: "老任务", SessionID: "11111111-2222-3333-4444-555555555555",
+		Title: "老任务", SessionID: "11111111-2222-3333-4444-555555555555", Model: "example/old",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestFollowUpCarriesSessionContext(t *testing.T) {
 	// 手机续聊
 	resp := e.do("POST", "/api/task/t_"+taskID.String()+"/input?pairId="+claim.PairID,
 		"Bearer "+sess.PairToken,
-		map[string]any{"text": "再发一次", "mode": "follow_up"}, nil)
+		map[string]any{"text": "再发一次", "mode": "follow_up", "model": "example/new"}, nil)
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("follow_up 应 202，实际 %d", resp.StatusCode)
 	}
@@ -188,6 +188,9 @@ func TestFollowUpCarriesSessionContext(t *testing.T) {
 	}
 	if payload["workspace"] != "/work/a" {
 		t.Fatalf("follow_up 必须带 workspace，实际 %v", payload["workspace"])
+	}
+	if payload["model"] != "example/new" || payload["previousModel"] != "example/old" {
+		t.Fatalf("模型选择未正确转发：%v", payload)
 	}
 	if payload["sessionId"] != "11111111-2222-3333-4444-555555555555" {
 		t.Fatalf("follow_up 必须带 sessionId，实际 %v", payload["sessionId"])

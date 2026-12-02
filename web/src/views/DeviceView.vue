@@ -27,6 +27,19 @@ interface LocalStatus {
   capacity?: { running: number; maxRunning: number; liveChildren: number; queued: number };
 }
 
+interface HandoffSession {
+  sessionId: string;
+  cwd: string;
+  name?: string;
+  createdAt: number;
+}
+
+const sessions = ref<HandoffSession[]>([]);
+const selectedSession = ref("");
+const sessionsLoaded = ref(false);
+const handoffBusy = ref(false);
+const handoffError = ref("");
+const handoffUrl = ref("");
 const status = ref<LocalStatus>({});
 const code = ref("");
 const claimUrl = ref("");
@@ -72,6 +85,40 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(err?.message ?? err?.error ?? `HTTP ${response.status}`);
   }
   return payload as T;
+}
+
+async function refreshSessions(): Promise<void> {
+  handoffBusy.value = true;
+  handoffError.value = "";
+  try {
+    const result = await call<{ sessions: HandoffSession[] }>("/api/local/sessions");
+    sessions.value = result.sessions;
+    if (!sessions.value.some((session) => session.sessionId === selectedSession.value)) {
+      selectedSession.value = sessions.value[0]?.sessionId ?? "";
+    }
+    sessionsLoaded.value = true;
+  } catch (err) {
+    handoffError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    handoffBusy.value = false;
+  }
+}
+
+async function handoffSession(): Promise<void> {
+  handoffBusy.value = true;
+  handoffError.value = "";
+  handoffUrl.value = "";
+  try {
+    const result = await call<{ url: string }>("/api/local/sessions/handoff", {
+      method: "POST",
+      body: JSON.stringify({ sessionId: selectedSession.value }),
+    });
+    handoffUrl.value = result.url;
+  } catch (err) {
+    handoffError.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    handoffBusy.value = false;
+  }
 }
 
 async function refreshStatus(): Promise<void> {
@@ -261,11 +308,37 @@ onUnmounted(() => {
       <button class="primary wide" :disabled="busy" @click="startPairing">生成配对码</button>
     </section>
 
+    <section v-if="active" class="card">
+      <h2>交接会话到手机</h2>
+      <button type="button" :disabled="handoffBusy" @click="refreshSessions">{{ sessionsLoaded ? '刷新会话' : '查看本机会话' }}</button>
+      <p v-if="sessionsLoaded && !sessions.length" class="muted small">没有可交接的已保存会话。</p>
+      <template v-if="sessions.length">
+        <label class="session-picker">
+          选择会话
+          <select v-model="selectedSession" :disabled="handoffBusy">
+            <option v-for="session in sessions" :key="session.sessionId" :value="session.sessionId">
+              {{ session.name ? session.name + ' · ' : '' }}{{ session.cwd }} · {{ new Date(session.createdAt).toLocaleString() }}
+            </option>
+          </select>
+        </label>
+        <p class="muted small">在手机续聊前，请退出 Mac 终端里的这个会话。</p>
+        <button type="button" class="primary" :disabled="handoffBusy || !selectedSession" @click="handoffSession">发送到手机</button>
+      </template>
+      <div v-if="handoffUrl" role="status">
+        <p>已交接，可在已配对手机的任务列表中打开。</p>
+        <div class="qr" v-html="renderQr(handoffUrl)" />
+        <a :href="handoffUrl">打开会话</a>
+      </div>
+      <p v-if="handoffError" class="error" role="alert">{{ handoffError }}</p>
+    </section>
+
     <p v-if="error" class="error">{{ error }}</p>
   </main>
 </template>
 
 <style scoped>
+.session-picker { display: grid; gap: 6px; margin-top: 12px; }
+.session-picker select { width: 100%; min-width: 0; }
 .paired-flash {
   color: #3fb950;
   font-size: 13px;

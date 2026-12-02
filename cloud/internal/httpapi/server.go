@@ -103,6 +103,7 @@ func (s *Server) routes() {
 
 	// 上行指令
 	s.mux.HandleFunc("POST /api/task/start", s.handleTaskStart)
+	s.mux.HandleFunc("POST /api/task/handoff", s.handleTaskHandoff)
 	s.mux.HandleFunc("POST /api/task/{taskId}/input", s.handleTaskInput)
 	s.mux.HandleFunc("POST /api/task/{taskId}/cancel", s.handleTaskCancel)
 	s.mux.HandleFunc("POST /api/task/focus", s.handleTaskFocus)

@@ -204,12 +204,13 @@ export class ApiClient {
     taskId: string,
     text: string,
     mode: "steer" | "follow_up",
+    model?: string,
   ): Promise<{ status: string }> {
     return this.#json(
       "POST",
       `/api/task/${encodeURIComponent(taskId)}/input?pairId=${encodeURIComponent(pairId)}`,
       { kind: "bearer", token: pairToken },
-      { text, mode },
+      { text, mode, model },
     );
   }
 

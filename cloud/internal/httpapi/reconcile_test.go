@@ -46,7 +46,7 @@ func setupPairedBridge(t *testing.T, e *env) (pairIDRef string, pairToken string
 	t.Cleanup(func() { _ = conn.CloseNow() })
 
 	hello, _ := protocol.New(protocol.TypeBridgeHello, time.Now().UnixMilli()).
-		WithPayload(protocol.BridgeHello{DeviceID: e.deviceID.String(), Version: protocol.Version, Name: "dev"})
+		WithPayload(protocol.BridgeHello{DeviceID: e.deviceID.String(), Version: protocol.Version, Name: "dev", Workspaces: []string{"/work"}})
 	raw, _ := protocol.Marshal(hello)
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatalf("hello 发送失败: %v", err)

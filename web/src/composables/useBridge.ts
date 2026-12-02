@@ -21,7 +21,7 @@ export interface BridgeApi {
       model?: string;
       blobs?: Array<{ blobId: string; kind?: string; name?: string; mimeType?: string }>;
     }): Promise<string>;
-    steerTask(taskId: string, text: string, mode?: "steer" | "follow_up"): Promise<void>;
+    steerTask(taskId: string, text: string, mode?: "steer" | "follow_up", model?: string): Promise<void>;
     cancelTask(taskId: string): Promise<void>;
     focusTask(taskId: string | null): Promise<void>;
     answer(approval: UiRequestPayload & { taskId: string }, decision: "approve" | "deny" | { value: unknown }): Promise<void>;
@@ -67,7 +67,7 @@ export function useBridge(): BridgeApi {
       upload: (file) => app.upload(file),
       resolveBlobUrl: (blobId, force) => app.resolveBlobUrl(blobId, force),
       startTask: (input) => app.startTask(input),
-      steerTask: (taskId, text, mode) => app.steerTask(taskId, text, mode),
+      steerTask: (taskId, text, mode, model) => app.steerTask(taskId, text, mode, model),
       cancelTask: (taskId) => app.cancelTask(taskId),
       focusTask: (taskId) => app.focusTask(taskId),
       answer: (approval, decision) => app.answerApproval(approval, decision),

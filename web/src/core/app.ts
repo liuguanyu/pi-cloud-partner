@@ -553,7 +553,7 @@ export class AppController {
     return result.taskId;
   }
 
-  async steerTask(taskId: string, text: string, mode: "steer" | "follow_up" = "steer"): Promise<void> {
+  async steerTask(taskId: string, text: string, mode: "steer" | "follow_up" = "steer", model?: string): Promise<void> {
     const { pairToken, pairId } = this.#creds.load();
     if (!pairToken || !pairId) throw new Error("尚未就绪");
 
@@ -563,7 +563,7 @@ export class AppController {
     if (mode === "steer") this.store.optimisticSteer(taskId, text);
 
     try {
-      await this.#api.inputTask(pairToken, pairId, taskId, text, mode);
+      await this.#api.inputTask(pairToken, pairId, taskId, text, mode, model);
     } catch (error) {
       // 没发出去的话不能留在时间线上，否则用户以为指令已经到达。
       this.store.removeOptimisticUserMessage(taskId, text);

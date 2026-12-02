@@ -205,7 +205,6 @@ export async function execControl(
       if (args.length === 0) {
         const models = await client.getAvailableModels();
         const lines = models
-          .slice(0, 20)
           .map((m) => `  ${String(m.provider)}/${String(m.id)}${String(m.id) === current ? "  ← 当前" : ""}`);
         return { ok: true, text: `当前 ${current}\n可选：\n${lines.join("\n")}` };
       }

@@ -113,6 +113,7 @@ export class Runner {
   #opts: RunnerOptions;
   #queue: TaskRequest[] = [];
   #running = new Map<string, RunningTask>();
+  #starting = new Set<string>();
   #children = new Map<string, Child>();
   #childSeq = 0;
   /** 已结束任务的会话上下文：follow_up 重建子进程时要靠 workspace + sessionId + model */
@@ -177,8 +178,7 @@ export class Runner {
    * 任务结束后继续对话（follow_up）。
    *
    * 任务 settle 时从 #running 摘除，但 pi 子进程通常还活着（空闲保留窗口内），
-   * 直接复用；已被回收就按 workspace + --session-id 重建 —— 上下文在磁盘
-   * session 文件里，重建的进程能完整续上（实测 messageCount 与历史一致）。
+   * 直接复用，或从磁盘上的原会话文件重建。
    *
    * 两条路径都必须建立 RunningTask 并挂到 child.task 上：事件转发
    * （#forwardPiEvent）依赖它把 pi 事件归因到这个 taskId，否则手机收不到。
@@ -187,76 +187,67 @@ export class Runner {
     taskId: string,
     text: string,
     fallback?: { workspace?: string; sessionId?: string; pairId?: string; model?: string },
+    selectedModel?: string,
   ): Promise<void> {
-    // 优先用内存记录；daemon 重启后内存为空，退回云端下发的 workspace/sessionId
-    // （tasks 表里有，随 task.input 一起到达）。两者都没有才算真的不知道。
-    const ctx =
-      this.#finishedTasks.get(taskId) ??
-      (fallback?.workspace && fallback?.sessionId
-        ? {
-            sessionId: fallback.sessionId,
-            workspace: fallback.workspace,
-            pairId: fallback.pairId ?? this.#lastPairId ?? "",
-          }
-        : undefined);
-    if (!ctx) throw new Error("unknown_task");
-
-    // 续聊沿用原任务模型：不能因为手机端后来选了别的模型就把旧会话切走。
-    const model = ctx.model;
-    const key = this.#childKey(ctx.workspace, model);
-    let child = this.#children.get(key);
-    if (child) {
-      if (child.task) {
-        // 同 workspace 还有别的任务在跑：排队而不是抢
-        throw new Error("workspace_busy");
-      }
-      if (child.sessionId !== ctx.sessionId) {
-        // 该 workspace 的子进程已续到别的会话（比如它之后跑了新任务开了新 session）：
-        // 不能直接往它身上发。停掉它，按 sessionId 重建。
-        this.#children.delete(key);
-        await child.client.stop().catch(() => {});
-        child = undefined;
-      }
+    const remembered = this.#finishedTasks.get(taskId);
+    const sessionId = remembered?.sessionId ?? fallback?.sessionId;
+    const workspace = this.#resolveWorkspace(remembered?.workspace ?? fallback?.workspace ?? "");
+    const pairId = fallback?.pairId ?? remembered?.pairId;
+    if (!sessionId || !pairId || !this.#workspaceAllowed(workspace)) throw new Error("找不到可续聊的会话");
+    const model = selectedModel ?? remembered?.model ?? fallback?.model;
+    if (this.#workspaceInUse(workspace) || this.#running.size + this.#starting.size >= this.#opts.maxRunning) {
+      throw new Error("工作目录或运行容量正被占用，请稍后再续聊");
     }
-    if (!child) {
-      child = await this.#ensureChild(ctx.workspace, ctx.sessionId, model);
-    }
-
-    const task: RunningTask = {
-      req: { taskId, pairId: ctx.pairId, workspace: ctx.workspace, prompt: text, isolation: "shared", model },
-      workspace: ctx.workspace,
-      child,
-      epoch: 1,
-      state: "running",
-      lastLine: "",
-      lastSummaryAt: 0,
-      settled: false,
-    };
-    child.task = task;
-    child.lastUsedAt = Date.now();
-    this.#running.set(taskId, task);
-    this.#lastPairId = ctx.pairId;
-    if (!this.#focusedTaskId) this.#focusedTaskId = taskId;
-    this.#emit(task, Up.taskStarted, { ...this.#taskPayload(task), sessionId: ctx.sessionId });
-    this.#emitCapacity();
-    this.#opts.log("follow_up", { taskId, sessionId: ctx.sessionId.slice(0, 8), reused: Boolean(this.#finishedTasks.get(taskId)?.workspace === ctx.workspace) });
-
-    void (async () => {
-      try {
-        // 用 prompt 而不是 follow_up RPC：恢复/复用来的子进程处于空闲，
-        // follow_up RPC 只会把消息排队（disposition:queued）不触发 turn，
-        // prompt 才能开新 run（实测事件流完整、agent_settled 正常发）。
-        const state = await child.client.getState();
-        task.reportedModel = formatModel(state.model);
-        if (task.reportedModel) {
-          this.#emit(task, Up.taskStarted, { ...this.#taskPayload(task), sessionId: ctx.sessionId });
+    this.#starting.add(workspace);
+    let task: RunningTask | undefined;
+    try {
+      const { findSessionFile } = await import("./history.ts");
+      const sessionFile = await findSessionFile(sessionId, this.#opts.sessionDir);
+      if (!sessionFile) throw new Error("原会话文件已不存在");
+      const localWork = await this.#terminalBusy(workspace, fallback?.workspace);
+      if (localWork.busy) throw new Error("Mac 终端近期使用过此目录，请退出终端会话并稍后重试");
+      const key = this.#childKey(workspace, model);
+      for (const [childKey, child] of this.#children) {
+        if (childKey === key ? child.sessionId !== sessionId : child.sessionId === sessionId) {
+          if (child.task) throw new Error("原会话正在运行");
+          this.#children.delete(childKey);
+          await child.client.stop();
         }
-        await child.client.prompt(text);
-      } catch (error) {
-        this.#opts.log("follow_up 投递失败", { taskId, error: String(error) });
       }
-      await this.#waitSettled(task).catch(() => {});
-    })();
+      const child = await this.#ensureChild(workspace, sessionId, model);
+      let state = await child.client.getState();
+      if (state.sessionId !== sessionId) throw new Error("pi 未能恢复原会话");
+      child.sessionId = sessionId;
+      if (selectedModel && formatModel(state.model) !== selectedModel) {
+        const slash = selectedModel.indexOf("/");
+        await child.client.setModel(selectedModel.slice(0, slash), selectedModel.slice(slash + 1));
+        state = await child.client.getState();
+        if (formatModel(state.model) !== selectedModel) throw new Error("pi 未能切换到所选模型");
+      }
+      task = {
+        req: { taskId, pairId, workspace, prompt: text, isolation: "shared", model },
+        workspace, child, epoch: 1, state: "running", lastLine: "", lastSummaryAt: 0, settled: false,
+        reportedModel: formatModel(state.model),
+      };
+      child.task = task;
+      this.#running.set(taskId, task);
+      this.#starting.delete(workspace);
+      this.#lastPairId = pairId;
+      if (!this.#focusedTaskId) this.#focusedTaskId = taskId;
+      this.#emit(task, Up.taskStarted, { ...this.#taskPayload(task), sessionId });
+      this.#emitCapacity();
+      const effectiveModel = selectedModel ?? formatModel(state.model) ?? model;
+      this.#finishedTasks.set(taskId, { workspace, sessionId, pairId, model: effectiveModel });
+      await child.client.prompt(text);
+    } catch (error) {
+      if (task) this.#finish(task, "error");
+      throw error;
+    } finally {
+      if (!task) {
+        this.#starting.delete(workspace);
+        this.#pump();
+      }
+    }
   }
 
   cancel(taskId: string): boolean {
@@ -321,7 +312,7 @@ export class Runner {
     }
     // 老任务的库记录里没有模型：从会话文件读到的值顺手回填，手机端立刻能显示
     if (result.model) {
-      void this.#backfillModel(req.taskId, result.model);
+      this.#backfillModel(req.taskId, result.model, req.pairId);
     }
     this.#opts.log("历史读取", {
       taskId: req.taskId,
@@ -374,20 +365,15 @@ export class Runner {
     return out;
   }
 
-  /**
-   * 把从会话文件读到的模型回报给云端（仅当库里还没有值）。
-   *
-   * 有意放在 bridge 侧：只有它能读会话 JSONL；云端拿到后走同一条
-   * task.started 通道落库，手机端无需为此新增接口。
-   */
-  async #backfillModel(taskId: string, model: string): Promise<void> {
+  /** 从原会话回填模型，避免改变任务状态。 */
+  #backfillModel(taskId: string, model: string, pairId: string): void {
     const ctx = this.#finishedTasks.get(taskId);
     if (ctx && !ctx.model) {
       ctx.model = model;
     }
     this.#up(
       envelope(Up.model, {
-        pairId: this.#pairIdFor(taskId),
+        pairId: pairId || this.#pairIdFor(taskId),
         taskId,
         payload: { taskId, model },
       }),
@@ -534,11 +520,13 @@ export class Runner {
     void this.#pumpAsync();
   }
 
+  #workspaceInUse(workspace: string): boolean {
+    return this.#starting.has(workspace) || [...this.#running.values()].some((task) => task.workspace === workspace);
+  }
+
   async #pumpAsync(): Promise<void> {
     if (this.#closed) return;
-    while (this.#running.size < this.#opts.maxRunning && this.#queue.length > 0) {
-      // 同一 workspace 内串行：跳过正在被占用的 workspace
-      const busy = new Set([...this.#running.values()].map((t) => t.workspace));
+    while (this.#running.size + this.#starting.size < this.#opts.maxRunning && this.#queue.length > 0) {
 
       let picked = -1;
       let heldAny = false;
@@ -546,7 +534,7 @@ export class Runner {
         const candidate = this.#queue[i];
         if (!candidate) continue;
         const workspace = this.#resolveWorkspace(candidate.workspace);
-        if (busy.has(workspace)) continue;
+        if (this.#workspaceInUse(workspace)) continue;
 
         // 终端避让：人在这个目录里用 pi，就先不动它
         const verdict = await this.#terminalBusy(workspace, candidate.workspace);
@@ -555,6 +543,8 @@ export class Runner {
           this.#holdForTerminal(candidate, workspace, verdict.ageMs ?? 0);
           continue;
         }
+        if (this.#closed || this.#running.size + this.#starting.size >= this.#opts.maxRunning) return;
+        if (this.#queue[i] !== candidate || this.#workspaceInUse(workspace)) continue;
         this.#heldByTerminal.delete(workspace);
         picked = i;
         break;
@@ -623,10 +613,12 @@ export class Runner {
 
   async #run(req: TaskRequest): Promise<void> {
     const workspace = this.#resolveWorkspace(req.workspace);
+    this.#starting.add(workspace);
     let child: Child;
     try {
       child = await this.#ensureChild(workspace, undefined, req.model);
     } catch (error) {
+      this.#starting.delete(workspace);
       this.#opts.log("子进程启动失败", { taskId: req.taskId, error: String(error) });
       this.#up(
         envelope(Up.taskFailed, {
@@ -653,6 +645,7 @@ export class Runner {
     child.task = task;
     child.lastUsedAt = Date.now();
     this.#running.set(req.taskId, task);
+    this.#starting.delete(workspace);
 
     // 新任务默认抢焦点：手机刚点的那个任务最可能想看
     if (!this.#focusedTaskId) this.#focusedTaskId = req.taskId;
@@ -750,11 +743,15 @@ export class Runner {
 
     const args: string[] = [];
     // 手机端按任务指定的模型优先；未指定沿用 bridge 配置。
-    const effectiveModel = model || this.#opts.model;
+    const effectiveModel = model || (sessionId ? undefined : this.#opts.model);
     if (effectiveModel) args.push("--model", effectiveModel);
-    // 恢复旧会话（follow_up 重建子进程时）：--session-id 让 pi 从磁盘 session 文件
-    // 完整加载上下文（实测 messageCount 与历史一致）
-    if (sessionId) args.push("--session-id", sessionId);
+    // 用具体文件恢复，避免 --session-id 在找不到文件时创建空会话。
+    if (sessionId) {
+      const { findSessionFile } = await import("./history.ts");
+      const path = await findSessionFile(sessionId, this.#opts.sessionDir);
+      if (!path) throw new Error("原会话文件已不存在");
+      args.push("--session", path);
+    }
     if (this.#opts.sessionDir) args.push("--session-dir", this.#opts.sessionDir);
     if (this.#opts.approvalExtension) args.push("-e", this.#opts.approvalExtension);
     if (this.#opts.pcpSendExtension) args.push("-e", this.#opts.pcpSendExtension);

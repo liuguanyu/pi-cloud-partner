@@ -56,6 +56,9 @@ const isolation = ref<"shared" | "worktree">("shared");
 /** 留空 = 沿用 PC 端 bridge 配置的默认模型 */
 const model = ref("");
 const showComposer = ref(false);
+watch(showComposer, (open) => {
+  if (open && props.models.length === 0) emit("refreshModels");
+});
 const manualMode = ref(false);
 /** 已上传成功的附件 */
 const attachments = ref<Array<BlobRef & { name?: string }>>([]);
@@ -114,12 +117,9 @@ const forceSubmit = ref(false);
 /** 从失败任务带回来、但已失效的原目录（仅作提示，不预填输入框） */
 const staleWorkspace = ref("");
 
-/** 与云端 taskStartBody 的校验保持一致：provider/model-id，或留空 */
-const modelValid = computed(() => model.value.trim() === "" || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.:/-]+$/.test(model.value.trim()));
 
 const canCreate = computed(
   () =>
-    modelValid.value &&
     props.primed &&
     props.bridgeOnline &&
     prompt.value.trim().length > 0 &&
@@ -192,6 +192,25 @@ function submit(): void {
   showComposer.value = false;
 }
 
+const taskGroups = computed(() => {
+  const groups = new Map<string, TaskView[]>();
+  for (const task of props.tasks) {
+    const workspace = task.workspace.replace(/\/+$/, "") || (task.workspace ? "/" : "");
+    const tasks = groups.get(workspace) ?? [];
+    tasks.push(task);
+    groups.set(workspace, tasks);
+  }
+  return [...groups].map(([workspace, tasks]) => ({ workspace, tasks }));
+});
+const expandedGroups = ref<Record<string, boolean>>({});
+function activeTaskCount(tasks: TaskView[]): number {
+  return tasks.filter(({ status }) => ["running", "starting", "awaiting_approval", "queued"].includes(status)).length;
+}
+
+function groupOpen(workspace: string, tasks: TaskView[], index: number): boolean {
+  return expandedGroups.value[workspace] ?? (index === 0 || activeTaskCount(tasks) > 0);
+}
+
 function shortPath(path: string): string {
   if (!path) return "";
   const parts = path.split("/").filter(Boolean);
@@ -234,20 +253,28 @@ function statusLabel(status: string): string {
       那台电脑当前不在线。可以查看历史任务，但无法下发新任务。
     </p>
 
-    <ul class="list">
-      <li v-for="task in props.tasks" :key="task.taskId" @click="emit('open', task.taskId)">
+    <p v-if="props.tasks.length === 0" class="empty muted">还没有任务。在下面输入你的第一个需求。</p>
+    <section v-for="({ workspace: groupPath, tasks }, index) in taskGroups" :key="groupPath" class="task-group">
+      <button type="button" class="group-toggle" :aria-expanded="groupOpen(groupPath, tasks, index)"
+        @click="expandedGroups[groupPath] = !groupOpen(groupPath, tasks, index)">
+        <span>{{ groupOpen(groupPath, tasks, index) ? '▾' : '▸' }}</span>
+        <span class="group-path" :title="groupPath">{{ shortPath(groupPath) || groupPath || '未知目录' }}</span>
+        <span v-if="activeTaskCount(tasks)" class="muted">{{ activeTaskCount(tasks) }} 项进行中</span>
+        <span class="muted">{{ tasks.length }} 项</span>
+      </button>
+      <ul v-if="groupOpen(groupPath, tasks, index)" class="list">
+      <li v-for="task in tasks" :key="task.taskId" @click="emit('open', task.taskId)">
         <div class="row">
           <span class="title">{{ task.title }}</span>
           <span class="pill" :data-status="task.status">{{ statusLabel(task.status) }}</span>
         </div>
         <div class="sub muted">
-          <span v-if="task.workspace">{{ shortPath(task.workspace) }}</span>
           <span v-if="task.holdReason === 'terminal_busy'" class="held">终端正在使用该目录，已排队</span>
           <span v-else-if="task.lastLine" class="line">{{ task.lastLine }}</span>
         </div>
       </li>
-      <li v-if="props.tasks.length === 0" class="empty muted">还没有任务。在下面输入你的第一个需求。</li>
-    </ul>
+      </ul>
+    </section>
 
     <div v-if="showComposer" class="composer">
       <label class="field">
@@ -298,20 +325,11 @@ function statusLabel(status: string): string {
             重新获取
           </button>
         </span>
-        <select v-if="props.models.length > 0" v-model="model">
+        <select v-model="model">
           <option value="">{{ props.defaultModel ? `默认（${props.defaultModel}）` : "默认（PC 配置）" }}</option>
           <option v-for="m in props.models" :key="m" :value="m">{{ m }}</option>
         </select>
-        <input
-          v-else
-          v-model="model"
-          class="mono"
-          placeholder="provider/model-id（留空用默认）"
-          autocapitalize="off"
-          autocorrect="off"
-          spellcheck="false"
-        />
-        <p v-if="!modelValid" class="warn-text">格式应为 provider/model-id，例如 anthropic/claude-sonnet-4-5</p>
+        <p v-if="props.models.length === 0" class="muted">模型列表暂不可用，可以重新获取或使用默认模型。</p>
       </label>
       <textarea v-model="prompt" rows="3" placeholder="要它做什么？例：修一下登录接口的 500" />
 
@@ -354,6 +372,9 @@ function statusLabel(status: string): string {
   margin: 0 0 12px;
 }
 
+.task-group { margin-bottom: 14px; }
+.group-toggle { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; margin-bottom: 6px; }
+.group-path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .list li {
   background: var(--bg-soft);

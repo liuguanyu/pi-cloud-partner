@@ -60,6 +60,10 @@
       "properties": {
         "taskId": { "type": "string" },
         "text": { "type": "string" },
+        "model": { "type": "string", "description": "续聊时选择下一轮模型" },
+        "previousModel": { "type": "string", "description": "任务上次使用的模型" },
+        "workspace": { "type": "string" },
+        "sessionId": { "type": "string" },
         "mode": {
           "type": "string",
           "enum": ["steer", "follow_up"],

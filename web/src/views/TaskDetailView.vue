@@ -16,13 +16,16 @@ import type { UiRequestPayload } from "@wire";
 
 const props = defineProps<{
   task?: TaskView;
+  models: string[];
+  bridgeOnline: boolean;
   busy?: boolean;
   error?: string;
 }>();
 
 const emit = defineEmits<{
   back: [];
-  steer: [text: string, mode?: "steer" | "follow_up"];
+  steer: [text: string, mode: "steer" | "follow_up", model?: string];
+  refreshModels: [];
   /** 任务压根没跑起来（目录不存在 / pi 起不来）→ 用同一目录重建 */
   recreate: [workspace: string];
   cancel: [];
@@ -31,6 +34,8 @@ const emit = defineEmits<{
 
 const scroller = ref<HTMLElement | null>(null);
 const draft = ref("");
+const nextModel = ref("");
+watch(() => props.task?.taskId, () => { nextModel.value = ""; });
 /** 视口是否贴在底部；只有贴底时才自动跟随新内容 */
 const atBottom = ref(true);
 /** 用户翻到上面后又来了新内容，用这个提示他 */
@@ -139,7 +144,8 @@ function send(): void {
   // Enter 键绕过按钮的 disabled，这里必须自己拦住重复发送
   if (props.busy || !canSend.value) return;
   // 还在跑 → steer（插话）；已结束 → follow_up（续接会话）
-  emit("steer", draft.value.trim(), terminal.value ? "follow_up" : "steer");
+  emit("steer", draft.value.trim(), terminal.value ? "follow_up" : "steer",
+    resumable.value ? nextModel.value || undefined : undefined);
   draft.value = "";
 }
 </script>
@@ -220,6 +226,15 @@ function send(): void {
       </div>
     </div>
 
+    <div v-if="resumable" class="next-model">
+      <label for="next-model">下一轮模型</label>
+      <select id="next-model" v-model="nextModel" :disabled="props.busy || !props.bridgeOnline">
+        <option value="">沿用当前模型</option>
+        <option v-for="model in props.models" :key="model" :value="model">{{ model }}</option>
+      </select>
+      <button v-if="props.models.length === 0" type="button" :disabled="props.busy || !props.bridgeOnline" @click="emit('refreshModels')">重新获取</button>
+    </div>
+
     <footer>
       <button v-if="!terminal" class="danger" :disabled="props.busy" @click="emit('cancel')">中断</button>
       <textarea
@@ -259,6 +274,8 @@ function send(): void {
 }
 
 .headline h2 { font-size: 16px; margin: 0 0 6px; }
+.next-model { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; }
+.next-model select { flex: 1; min-width: 0; }
 .task-model { margin: 0 0 10px; font-size: 12px; overflow-wrap: anywhere; }
 .headline .sub { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 10px; flex-wrap: wrap; }
 

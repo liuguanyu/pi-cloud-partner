@@ -204,6 +204,8 @@ async function main(): Promise<void> {
           /** follow_up 专用：bridge 重启后靠它恢复会话上下文 */
           workspace?: string;
           sessionId?: string;
+          model?: string;
+          previousModel?: string;
         };
         const taskId = payload.taskId ?? env.taskId ?? "";
         const mode = payload.mode === "follow_up" ? "follow_up" : "steer";
@@ -213,7 +215,7 @@ async function main(): Promise<void> {
           return;
         }
         // follow_up：任务还在跑 → 插话；已结束 → 续接会话（复用/重建子进程）
-        const ok = runner.input(taskId, payload.text ?? "", "follow_up");
+        const ok = !payload.model && runner.input(taskId, payload.text ?? "", "follow_up");
         if (ok) {
           log("任务输入", { taskId, mode, ok });
           return;
@@ -223,9 +225,16 @@ async function main(): Promise<void> {
             workspace: payload.workspace,
             sessionId: payload.sessionId,
             pairId: env.pairId,
-          })
+            model: payload.previousModel,
+          }, payload.model)
           .then(() => log("follow_up 续接", { taskId }))
-          .catch((error) => log("follow_up 失败", { taskId, error: String(error) }));
+          .catch((error) => {
+            log("follow_up 失败", { taskId, error: String(error) });
+            client.send(envelope(Up.piEvent, {
+              pairId: env.pairId, taskId,
+              payload: { type: "pcp_input_error", message: String(error), text: payload.text },
+            }));
+          });
         return;
       }
 
@@ -315,6 +324,8 @@ async function main(): Promise<void> {
       serverUrl: cfg.serverUrl,
       deviceToken: creds.deviceToken,
       deviceName: cfg.name,
+      workspaces: cfg.workspaces,
+      sessionDir: cfg.sessionDir,
       status: () => ({
         online: client.status === "online",
         deviceId: creds.deviceId,

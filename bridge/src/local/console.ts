@@ -14,8 +14,9 @@
  *   二维码里编的是**云端**地址，手机扫码后只与公网通信。本地服务仅服务这台机器。
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { createReadStream, existsSync, statSync } from "node:fs";
-import { extname, join, normalize, resolve } from "node:path";
+import { createReadStream, existsSync, realpathSync, statSync } from "node:fs";
+import { extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { listSessions } from "../sessions/index.ts";
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -43,6 +44,8 @@ export interface ConsoleOptions {
   serverUrl: string;
   deviceToken: string;
   deviceName: string;
+  workspaces: string[];
+  sessionDir?: string;
   /** bridge 自身状态，供页面展示 */
   status: () => Record<string, unknown>;
   log: (msg: string, data?: Record<string, unknown>) => void;
@@ -177,7 +180,35 @@ async function handleApi(
     return;
   }
 
+  if (url.pathname.startsWith("/api/local/sessions")) {
+    const hosts = [`127.0.0.1:${opts.port}`, `localhost:${opts.port}`];
+    if (!hosts.includes(req.headers.host ?? "") || (req.method === "POST" && origin !== `http://${req.headers.host}`)) {
+      send(403, { error: "forbidden", message: "请从本机控制台交接会话" });
+      return;
+    }
+  }
+
   switch (`${req.method} ${url.pathname}`) {
+    case "GET /api/local/sessions": {
+      const sessions = await handoffSessions(opts);
+      send(200, { sessions: sessions.map(({ sessionId, cwd, name, createdAt }) => ({ sessionId, cwd, name, createdAt })) });
+      return;
+    }
+
+    case "POST /api/local/sessions/handoff": {
+      const body = await readJson(req) as { sessionId?: string } | null;
+      const session = (await handoffSessions(opts)).find((item) => item.sessionId === body?.sessionId);
+      if (!session) {
+        send(404, { error: "not_found", message: "会话已不可用，请刷新本机会话列表" });
+        return;
+      }
+      const result = await cloudCall<{ taskId: string }>(base, "/api/task/handoff", opts.deviceToken, {
+        method: "POST",
+        body: { sessionId: session.sessionId, workspace: session.cwd, title: session.name },
+      });
+      send(200, { ...result, url: base + "/#/t/" + encodeURIComponent(result.taskId) });
+      return;
+    }
     case "GET /api/local/status":
       send(200, { ...opts.status(), server: base, device: opts.deviceName });
       return;
@@ -224,6 +255,25 @@ async function handleApi(
     default:
       send(404, { error: "not_found" });
   }
+}
+
+async function handoffSessions(opts: ConsoleOptions) {
+  const sessions = await listSessions({ sessionDir: opts.sessionDir, limit: 30 });
+  return sessions.flatMap((session) => {
+    try {
+      if (!isAbsolute(session.cwd) || session.messageCount === 0) return [];
+      const cwd = realpathSync(session.cwd);
+      if (!statSync(cwd).isDirectory()) return [];
+      const allowed = opts.workspaces.some((root) => {
+        if (!existsSync(root)) return false;
+        const path = relative(realpathSync(root), cwd);
+        return path !== ".." && !path.startsWith(".." + sep) && !isAbsolute(path);
+      });
+      return allowed ? [{ ...session, cwd }] : [];
+    } catch {
+      return [];
+    }
+  });
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
