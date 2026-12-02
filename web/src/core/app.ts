@@ -13,7 +13,7 @@ import { ApiClient, ApiError, type PairView } from "./api.ts";
 import { CredentialStore, type StoredCredentials } from "./credential.ts";
 import { browserFingerprint } from "./fingerprint.ts";
 import { SseClient, type SseStatus } from "./sse.ts";
-import { TaskStore, type AppView } from "./store.ts";
+import { isTerminal, TaskStore, type AppView } from "./store.ts";
 import { Up, type Capacity, type UiRequestPayload } from "@wire";
 
 /**
@@ -621,13 +621,14 @@ export class AppController {
    * 拉取任务历史。只在「本地没有完整内容」时调用：
    * 刷新后 / 隔天回来 / ring 已被云端丢弃的情况下，本地 blocks 是残缺或空的。
    */
-  async loadHistory(taskId: string): Promise<void> {
+  async loadHistory(taskId: string, refresh = false): Promise<void> {
     const { pairToken, pairId } = this.#creds.load();
     if (!pairToken || !pairId) return;
     const task = this.store.snapshot().byId[taskId];
-    if (task?.historyLoaded) return;
+    if (refresh && (!task?.handoff || !isTerminal(task.status))) return;
+    if (!refresh && task?.historyLoaded) return;
     try {
-      await this.#api.history(pairToken, pairId, taskId);
+      await this.#api.history(pairToken, pairId, taskId, refresh ? task?.historyRevision : undefined);
       // 应答走 SSE（history.data），不在这里等
     } catch (error) {
       if (error instanceof ApiError && error.code === "no_session") {

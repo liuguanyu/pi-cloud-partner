@@ -75,6 +75,8 @@ interface HistoryRequest {
   pairId: string;
   /** 只取该时间点之后的消息（任务开始时间） */
   sinceMs?: number;
+  handoff?: boolean;
+  revision?: string;
 }
 
 interface HeldTask {
@@ -296,7 +298,15 @@ export class Runner {
    * 所以即使 daemon 重启、云端 ring 清空，昨天的任务依然可回看。
    */
   async history(req: HistoryRequest): Promise<void> {
-    const { loadSessionHistory } = await import("./history.ts");
+    const { findSessionFile, loadSessionHistory } = await import("./history.ts");
+    let revision: string | undefined;
+    if (req.handoff) {
+      if (this.#running.has(req.taskId)) return;
+      const path = await findSessionFile(req.sessionId, this.#opts.sessionDir);
+      const info = path && statSync(path, { throwIfNoEntry: false });
+      if (info) revision = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+      if (revision && revision === req.revision) return;
+    }
     const result = await loadSessionHistory(req.sessionId, {
       sessionDir: this.#opts.sessionDir,
       sinceMs: req.sinceMs,
@@ -311,7 +321,8 @@ export class Runner {
       if (artifacts.length > 0) blocks.push(...artifacts);
     }
     // 老任务的库记录里没有模型：从会话文件读到的值顺手回填，手机端立刻能显示
-    if (result.model) {
+    if (req.handoff && this.#running.has(req.taskId)) return;
+    if (result.model && !req.revision) {
       this.#backfillModel(req.taskId, result.model, req.pairId);
     }
     this.#opts.log("历史读取", {
@@ -327,6 +338,8 @@ export class Runner {
         payload: {
           taskId: req.taskId,
           blocks,
+          ...(req.handoff ? { handoff: true } : {}),
+          ...(revision ? { revision } : {}),
           ...(result.model ? { model: result.model } : {}),
           ...(result.missing ? { missing: true } : {}),
           ...(result.truncated ? { truncated: true } : {}),

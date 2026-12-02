@@ -139,6 +139,7 @@ export interface UiRequestPayload {
 /** 任务摘要（云端 tasks 表） */
 export interface TaskSummary {
   taskId: string;
+  handoff?: boolean;
   status: string;
   title: string;
   workspace: string;
@@ -153,6 +154,8 @@ export interface TaskSummary {
 /** history.get 载荷：云端从 tasks 表里取出 sessionId 一并下发 */
 export interface HistoryGetPayload {
   taskId: string;
+  handoff?: boolean;
+  revision?: string;
   sessionId: string;
   /** 任务开始时间（unix ms）。bridge 据此裁剪，避免返回整个会话 */
   sinceMs?: number;
@@ -161,6 +164,8 @@ export interface HistoryGetPayload {
 /** history.data 载荷：扁平 block 列表，与 web 的 TaskView.blocks 同构 */
 export interface HistoryDataPayload {
   taskId: string;
+  handoff?: boolean;
+  revision?: string;
   blocks: Array<{
     text?: string;
     toolCallId?: string;

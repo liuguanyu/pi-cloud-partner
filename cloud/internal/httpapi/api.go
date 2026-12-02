@@ -357,6 +357,9 @@ func (s *Server) handleTaskList(w http.ResponseWriter, r *http.Request) {
 		if t.ExitReason != "" {
 			view["exitReason"] = t.ExitReason
 		}
+		if t.SessionID != "" && t.ID == handoffTaskID(pair.DeviceID, t.SessionID) {
+			view["handoff"] = true
+		}
 		if t.Model != "" {
 			view["model"] = t.Model
 		}
@@ -398,7 +401,8 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		TaskID string `json:"taskId"`
+		TaskID   string `json:"taskId"`
+		Revision string `json:"revision"`
 	}
 	if err := decode(r, &body); err != nil {
 		s.fail(w, err)
@@ -431,7 +435,12 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		"sessionId": task.SessionID,
 	}
 	// 任务起始时间：bridge 据此裁剪，避免把同会话里之前几轮一起返回
-	if task.StartedAt != nil && task.ID != handoffTaskID(taskPair.DeviceID, task.SessionID) {
+	if task.ID == handoffTaskID(taskPair.DeviceID, task.SessionID) {
+		payload["handoff"] = true
+		if len(body.Revision) <= 128 && body.Revision != "" {
+			payload["revision"] = body.Revision
+		}
+	} else if task.StartedAt != nil {
 		payload["sinceMs"] = *task.StartedAt
 	}
 	env, err := protocol.New(protocol.TypeHistoryGet, s.cfg.Now()).WithPayload(payload)

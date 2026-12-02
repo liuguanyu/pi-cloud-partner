@@ -210,6 +210,7 @@ function send(): void {
       </template>
     </div>
 
+    <div class="composer-dock">
     <button v-if="showJump" class="jump" @click="scrollToBottom(true)">
       ↓ 回到最新<template v-if="hasNewBelow"> · 有新内容</template>
     </button>
@@ -226,14 +227,16 @@ function send(): void {
       </div>
     </div>
 
-    <div v-if="resumable" class="next-model">
+    <div v-if="props.task" class="next-model">
       <label for="next-model">下一轮模型</label>
-      <select id="next-model" v-model="nextModel" :disabled="props.busy || !props.bridgeOnline">
-        <option value="">沿用当前模型</option>
+      <select id="next-model" v-model="nextModel" :disabled="props.busy || !props.bridgeOnline || (terminal && !resumable)">
+        <option value="">{{ props.task.model ? `沿用 ${props.task.model}` : '沿用当前模型' }}</option>
         <option v-for="model in props.models" :key="model" :value="model">{{ model }}</option>
       </select>
       <button v-if="props.models.length === 0" type="button" :disabled="props.busy || !props.bridgeOnline" @click="emit('refreshModels')">重新获取</button>
     </div>
+
+    <p v-if="props.task && !terminal" class="model-hint muted">当前回合结束后，所选模型随下一条续聊消息生效。</p>
 
     <footer>
       <button v-if="!terminal" class="danger" :disabled="props.busy" @click="emit('cancel')">中断</button>
@@ -252,6 +255,7 @@ function send(): void {
       />
       <button class="primary" :disabled="!canSend || props.busy" @click="send">发送</button>
     </footer>
+    </div>
 
     <p v-if="props.error" class="error">{{ props.error }}</p>
 
@@ -266,7 +270,10 @@ function send(): void {
 
 <style scoped>.detail { position: relative; display: flex; flex-direction: column; height: 100%; }
 
+.composer-dock { position: relative; flex: 0 0 auto; }
+.model-hint { margin: 0; padding: 0 12px 6px; font-size: 11px; }
 .timeline {
+  min-height: 0;
   flex: 1;
   overflow-y: auto;
   padding: 14px 14px 8px;
@@ -299,7 +306,7 @@ footer button { flex: 0 0 auto; padding: 10px 14px; }
 .jump {
   position: absolute;
   right: 14px;
-  bottom: calc(76px + env(safe-area-inset-bottom));
+  bottom: calc(100% + 8px);
   padding: 8px 14px;
   border-radius: 999px;
   font-size: 12px;

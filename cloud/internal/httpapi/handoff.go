@@ -80,8 +80,8 @@ func (s *Server) handleTaskHandoff(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, err)
 			return
 		}
-		frame, _ := protocol.New(protocol.TypeTaskSettled, now).WithPayload(map[string]string{
-			"taskId": protocol.RefTask(task.ID), "title": title, "workspace": task.Workspace, "isolation": "shared",
+		frame, _ := protocol.New(protocol.TypeTaskSettled, now).WithPayload(map[string]any{
+			"taskId": protocol.RefTask(task.ID), "title": title, "workspace": task.Workspace, "isolation": "shared", "handoff": true,
 		})
 		frame.TaskID = protocol.RefTask(task.ID)
 		s.cfg.Hub.Publish(pair.ID, frame, protocol.Marshal)

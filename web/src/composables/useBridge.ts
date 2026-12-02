@@ -27,7 +27,7 @@ export interface BridgeApi {
     answer(approval: UiRequestPayload & { taskId: string }, decision: "approve" | "deny" | { value: unknown }): Promise<void>;
     revokePair(): Promise<void>;
     unpair(): Promise<void>;
-    loadHistory(taskId: string): Promise<void>;
+    loadHistory(taskId: string, refresh?: boolean): Promise<void>;
     refreshModels(): Promise<void>;
     refreshWorkspaces(): Promise<void>;
     refresh(): Promise<void>;
@@ -73,7 +73,7 @@ export function useBridge(): BridgeApi {
       answer: (approval, decision) => app.answerApproval(approval, decision),
       revokePair: () => app.revokePair(),
       unpair: () => app.unpair(),
-      loadHistory: (taskId) => app.loadHistory(taskId),
+      loadHistory: (taskId, refresh) => app.loadHistory(taskId, refresh),
       refreshModels: () => app.refreshModels(),
       refreshWorkspaces: () => app.refreshWorkspaces(),
       refresh: () => app.refresh(),

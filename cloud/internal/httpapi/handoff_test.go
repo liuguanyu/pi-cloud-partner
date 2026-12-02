@@ -76,3 +76,52 @@ func TestHandoffMakesSavedSessionVisible(t *testing.T) {
 		t.Fatalf("follow-up must use the original session and workspace: %v", payload)
 	}
 }
+
+// 交接的会话要能重新拉取最新历史：Mac 那边继续聊过之后，手机再打开应该看到新内容。
+// 用会话文件的 revision 指纹判断"有没有变化"，没变化就不回包，避免无谓的整段重放。
+func TestHandoffHistoryUsesRevisionWithoutCutoff(t *testing.T) {
+	e := newEnv(t)
+	pair, token, conn, ctx := setupPairedBridge(t, e)
+	session := "11111111-2222-3333-4444-666666666666"
+
+	var created struct {
+		TaskID string `json:"taskId"`
+	}
+	e.do("POST", "/api/task/handoff", "Device "+e.devTok, map[string]string{
+		"sessionId": session, "workspace": "/work/a", "title": "handoff",
+	}, &created)
+	if created.TaskID == "" {
+		t.Fatal("handoff failed")
+	}
+
+	for _, want := range []bool{true, false} {
+		body := map[string]string{"taskId": created.TaskID}
+		if want {
+			body["revision"] = "ino:1:2:3"
+		}
+		if resp := e.do("POST", "/api/history?pairId="+pair, "Bearer "+token, body, nil); resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("history: %d", resp.StatusCode)
+		}
+		_, raw, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var env protocol.Envelope
+		if err := json.Unmarshal(raw, &env); err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := env.Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["handoff"] != true || payload["sinceMs"] != nil {
+			t.Fatalf("handoff history must be marked and must not cut by task time: %v", payload)
+		}
+		if want && payload["revision"] != "ino:1:2:3" {
+			t.Fatalf("revision must round-trip: %v", payload["revision"])
+		}
+		if !want && payload["revision"] != nil {
+			t.Fatalf("no revision should be sent when client has none: %v", payload["revision"])
+		}
+	}
+}

@@ -439,8 +439,18 @@ header { margin-bottom: 18px; }
 }
 .session-row:hover { border-color: #2f4a6d; }
 .session-row.picked { border-color: var(--accent); background: #0e1a29; }
-.session-row input { accent-color: var(--accent); flex: 0 0 auto; margin: 0; }
-.session-main { display: grid; gap: 2px; min-width: 0; }
+/* 全局 input 规则是 width:100%; padding:11px 12px（为了输入框）。
+   radio 必须显式复位，否则它会撑满整行，把文字区域挤成 0 宽。 */
+.session-row input[type="radio"] {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  accent-color: var(--accent);
+}
+.session-main { display: grid; gap: 2px; flex: 1 1 auto; min-width: 0; }
 .session-name {
   font-size: 13px;
   font-weight: 600;

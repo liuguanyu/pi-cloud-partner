@@ -284,12 +284,14 @@ async function main(): Promise<void> {
       }
 
       case Down.historyGet: {
-        const payload = (env.payload ?? {}) as { taskId?: string; sessionId?: string; sinceMs?: number };
+        const payload = (env.payload ?? {}) as Partial<import("../../protocol/ts/wire.ts").HistoryGetPayload>;
         if (payload.taskId && payload.sessionId) {
           await runner.history({
             taskId: payload.taskId,
             sessionId: payload.sessionId,
             sinceMs: payload.sinceMs,
+            handoff: payload.handoff,
+            revision: payload.revision,
             // 回显请求方给的 pairId：daemon 重启后本地不认识旧任务
             pairId: env.pairId ?? "",
           });

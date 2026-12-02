@@ -11,6 +11,7 @@ import PairingView from "./views/PairingView.vue";
 import TaskListView from "./views/TaskListView.vue";
 import TaskDetailView from "./views/TaskDetailView.vue";
 import DeviceView from "./views/DeviceView.vue";
+import { isTerminal } from "./core/store.ts";
 import type { UiRequestPayload } from "@wire";
 
 /**
@@ -97,6 +98,18 @@ watch(
     if (task.historyLoaded) return;
     if (task.blocks.length > 0) return;
     void run(() => actions.loadHistory(task.taskId));
+  },
+);
+
+// 交接来的会话：Mac 那边可能又继续聊了。打开详情时主动拉一次最新历史；
+// bridge 会用会话文件指纹比对，没变化就不回包，所以重复调用很便宜。
+watch(
+  () => [activeTask.value?.taskId, activeTask.value?.status] as const,
+  () => {
+    const task = activeTask.value;
+    if (!task?.handoff) return;
+    if (!isTerminal(task.status)) return;
+    void run(() => actions.loadHistory(task.taskId, true));
   },
 );
 

@@ -44,6 +44,10 @@ export interface ApprovalRequest extends UiRequestPayload {
 export interface TaskView {
   taskId: string;
   model?: string;
+  /** 这条任务是「交接的已有会话」：历史不按任务时间裁剪，且可随时重新拉最新 */
+  handoff?: boolean;
+  /** 上次拉到的历史对应会话文件的指纹（ino:size:mtime:ctime），用于跳过无变化 */
+  historyRevision?: string;
   title: string;
   workspace: string;
   isolation: string;
@@ -216,12 +220,13 @@ export class TaskStore {
   }
 
   /** 用 HTTP 拉到的任务摘要补齐 SSE 没见过的任务（冷启动场景）。 */
-  mergeSummaries(summaries: Array<{ taskId: string; title: string; workspace: string; status: string; isolation: string; startedAt?: number; settledAt?: number; exitReason?: string; model?: string }>): void {
+  mergeSummaries(summaries: Array<{ taskId: string; title: string; workspace: string; status: string; isolation: string; startedAt?: number; settledAt?: number; exitReason?: string; model?: string; handoff?: boolean }>): void {
     for (const s of summaries) {
       const existing = this.#tasks.get(s.taskId);
       if (existing) {
         existing.title = existing.title || s.title;
         existing.workspace = existing.workspace || s.workspace;
+        if (s.handoff) existing.handoff = true;
         if (!existing.startedAt) existing.startedAt = s.startedAt;
         if (!existing.settledAt) existing.settledAt = s.settledAt;
         if (!existing.exitReason) existing.exitReason = s.exitReason;
@@ -242,6 +247,7 @@ export class TaskStore {
         workspace: s.workspace,
         isolation: s.isolation,
         model: s.model,
+        handoff: s.handoff,
         status: s.status,
         cursor: 0,
         startedAt: s.startedAt,
@@ -312,6 +318,7 @@ export class TaskStore {
 
     if (typeof payload.workspace === "string") task.workspace = payload.workspace;
     if (typeof payload.isolation === "string") task.isolation = payload.isolation;
+    if (payload.handoff === true) task.handoff = true;
     if (typeof payload.model === "string") task.model = payload.model || undefined;
     if (typeof payload.title === "string" && payload.title) task.title = payload.title;
     if (typeof payload.exitReason === "string" && payload.exitReason) task.exitReason = payload.exitReason;
@@ -545,6 +552,8 @@ export class TaskStore {
     const payload = (env.payload ?? {}) as {
       taskId?: string;
       blocks?: Block[];
+      handoff?: boolean;
+      revision?: string;
       /** 会话文件里读到的模型（老任务的库记录可能没有） */
       model?: string;
       missing?: boolean;
@@ -554,6 +563,11 @@ export class TaskStore {
     if (!taskId) return;
     const task = this.#task(taskId);
 
+    if (payload.handoff) {
+      task.handoff = true;
+      // 交接的任务在跑时不拿历史覆盖实时流（否则会把自己刚说的话重叠一份）
+      if (!isTerminal(task.status)) return;
+    }
     if (typeof payload.model === "string" && payload.model) {
       task.model = payload.model;
     }
@@ -577,6 +591,7 @@ export class TaskStore {
       }
     }
     task.historyLoaded = true;
+    task.historyRevision = payload.revision;
   }
 
   // ── 内部：审批 ──────────────────────────────────────────────
@@ -682,6 +697,8 @@ export class TaskStore {
         pendingSteers: [...(task.pendingSteers ?? [])],
       };
       if (task.model !== undefined) copy.model = task.model;
+      if (task.handoff) copy.handoff = true;
+      if (task.historyRevision) copy.historyRevision = task.historyRevision;
       if (task.startedAt !== undefined) copy.startedAt = task.startedAt;
       if (task.settledAt !== undefined) copy.settledAt = task.settledAt;
       if (task.exitReason !== undefined) copy.exitReason = task.exitReason;
