@@ -623,6 +623,47 @@ export class TaskStore {
 
   // ── 内部：审批 ──────────────────────────────────────────────
 
+  /**
+   * 丢弃已过期的审批请求。
+   *
+   * pi 侧按 timeout（审批扩展设 90s）会自行 resolve 成"拒绝"，随后继续跑；
+   * 但客户端不知道这件事，弹窗会一直挂着、跨任务越积越多（实测反馈：
+   * "没有审批的会积压"）。过期就直接收掉，别让人去点一个早已无意义的按钮。
+   *
+   * 兜底：老云端不下发 expiresAt 时按 receivedAt + 120s 估（90s 时限 + 余量）。
+   */
+  #pruneApprovals(now: number): boolean {
+    const FALLBACK_MS = 120_000;
+    let changed = false;
+    for (const [requestId, approval] of this.#approvals) {
+      const deadline = approval.expiresAt ?? approval.receivedAt + FALLBACK_MS;
+      if (now <= deadline) continue;
+      this.#approvals.delete(requestId);
+      changed = true;
+      for (const task of this.#tasks.values()) {
+        if (task.pendingApproval?.requestId !== requestId) continue;
+        task.pendingApproval = undefined;
+        // pi 只是在这次调用上用了默认值（拒绝），任务本身还在跑
+        if (task.status === "awaiting_approval") task.status = "running";
+        task.blocks.push({
+          kind: "text",
+          text: "⏱️ **审批已超时**：这次操作按默认策略被拒绝（读操作放行、写操作需确认）。需要的话让 agent 再试一次。",
+        });
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * 定时扫一次过期审批。
+   *
+   * 必须由外部定时调用：任务在等审批时一个帧都不来，快照不会被重算，
+   * 弹窗就会一直挂着（只有事件到达时才会顺带剪枝）。
+   */
+  sweepApprovals(): void {
+    if (this.#pruneApprovals(Date.now())) this.#touch(true);
+  }
+
   #applyUiRequest(env: Envelope): void {
     const payload = (env.payload ?? {}) as UiRequestPayload;
     if (!payload.requestId) return;

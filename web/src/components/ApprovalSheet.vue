@@ -5,7 +5,7 @@
  * 只负责「把用户的决定表达出去」，不做任何判断：
  * 默认动作是**拒绝**（fail-safe），超时由 pi 侧处理并自动拒绝。
  */
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import type { UiRequestPayload } from "@wire";
 
 const props = defineProps<{
@@ -22,6 +22,28 @@ const selectValue = ref<string>("");
 const isConfirm = computed(() => props.approval.method === "confirm");
 const isSelect = computed(() => props.approval.method === "select");
 const options = computed(() => props.approval.options ?? []);
+
+/**
+ * 剩余时间。
+ *
+ * pi 侧对这个对话框设了 timeout，到点会自己按默认值（拒绝）resolve，
+ * 客户端再点也送不出去。所以要把倒计时摆出来，别让人对着一个已失效的
+ * 弹窗反复点（实测反馈："超过审批时限的应该直接忽略"）。
+ */
+const now = ref(Date.now());
+let ticker: ReturnType<typeof setInterval> | null = null;
+onMounted(() => {
+  ticker = setInterval(() => (now.value = Date.now()), 1_000);
+});
+onBeforeUnmount(() => {
+  if (ticker) clearInterval(ticker);
+});
+const remaining = computed(() => {
+  const expiresAt = props.approval.expiresAt;
+  if (!expiresAt) return 0;
+  return Math.max(0, Math.round((expiresAt - now.value) / 1000));
+});
+const expired = computed(() => remaining.value === 0 && Boolean(props.approval.expiresAt));
 </script>
 
 <template>
@@ -31,6 +53,9 @@ const options = computed(() => props.approval.options ?? []);
         <div class="kind">远程审批</div>
         <h2>{{ props.approval.title || props.approval.method }}</h2>
         <div v-if="props.approval.taskTitle" class="task muted">任务：{{ props.approval.taskTitle }}</div>
+        <div v-if="props.approval.expiresAt" class="countdown" :data-expired="expired">
+          {{ expired ? "已超时，将按默认策略拒绝" : `剩余 ${remaining}s` }}
+        </div>
       </header>
 
       <pre class="message mono">{{ props.approval.message || "(无参数)" }}</pre>
@@ -89,6 +114,8 @@ const options = computed(() => props.approval.options ?? []);
 }
 
 .kind { font-size: 11px; color: #f0883e; letter-spacing: 0.08em; }
+.countdown { font-size: 12px; color: var(--fg-dim); margin-top: 2px; }
+.countdown[data-expired="true"] { color: var(--err); }
 h2 { font-size: 16px; margin: 6px 0 2px; }
 .task { font-size: 12px; margin-bottom: 10px; }
 

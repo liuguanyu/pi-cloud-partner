@@ -16,7 +16,7 @@
  */
 import { basename, extname } from "node:path";
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { PiClient, isUiRequest, type PiRecord, type UiRequest } from "../pi/client.ts";
+import { DIALOG_METHODS, PiClient, isUiRequest, type PiRecord, type UiRequest } from "../pi/client.ts";
 import { execControl, type ControlResult } from "../control/index.ts";
 import { isWorkspaceBusyByTerminal } from "./busy.ts";
 import { envelope, Up, type Envelope } from "./protocol.ts";
@@ -38,6 +38,13 @@ export interface RunnerOptions {
   bridgeBaseDir?: string;
   /** 审批策略，透传给 pi 子进程里的审批扩展 */
   approvalPolicy: "balanced" | "strict";
+  /**
+   * 审批兜底超时（毫秒）。pi 的 extension_ui_request 自带 timeout（审批扩展设的
+   * 90s），过期后 pi 自己会按默认值 resolve —— 但云端/手机并不知道，于是
+   * 失效的审批会在手机上一直挂着、越积越多（实测反馈）。
+   * 这里记下过期时刻，过点就丢弃，不再当成"待审批"。
+   */
+  approvalTimeoutMs?: number;
   /** deny = 不加载项目级资源（默认、安全）；approve = 加载 */
   projectTrust: "approve" | "deny";
   /**
@@ -122,7 +129,7 @@ export class Runner {
   #finishedTasks = new Map<string, { sessionId: string; workspace: string; pairId: string; model?: string }>();
   #focusedTaskId: string | null = null;
   /** requestId → 发起它的 child 与**请求详情**（对账时要重发给手机） */
-  #uiOwner = new Map<string, { child: Child; request: UiRequest }>();
+  #uiOwner = new Map<string, { child: Child; request: UiRequest; expiresAt: number }>();
   /** 最近一次见到的 pairId，用于给已结束任务补上行帧的归属 */
   #lastPairId: string | undefined;
   #settleWaiters = new Map<string, () => void>();
@@ -130,6 +137,8 @@ export class Runner {
   #heldByTerminal = new Map<string, number>();
   #pumpTimer: ReturnType<typeof setTimeout> | null = null;
   #recycler: ReturnType<typeof setInterval> | null = null;
+  /** 过期审批清理定时器 */
+  #approvalPruner: ReturnType<typeof setInterval> | null = null;
   #closed = false;
 
   constructor(opts: RunnerOptions) {
@@ -284,6 +293,11 @@ export class Runner {
     const entry = this.#uiOwner.get(requestId);
     if (!entry) return false;
     this.#uiOwner.delete(requestId);
+    if (Date.now() > entry.expiresAt) {
+      // pi 那边早已按 timeout 自动 resolve（默认拒绝），这里再回也没人听
+      this.#opts.log("审批已超时，忽略回填", { requestId });
+      return false;
+    }
     const child = entry.child;
     void child.client.respondUi(requestId, body).catch(() => {});
     // 状态在本地切回 running，但**不再重发 task.started**：
@@ -455,17 +469,54 @@ export class Runner {
    * 数据全部来自本进程已有的内存结构，不额外调用 pi —— 因为问题不是 pi 不知道，
    * 而是云端缓存因为事件断流而变旧。
    */
+  /**
+   * 丢弃已过期（超过 pi 侧 timeout）的审批请求。
+   *
+   * 为什么必须在 bridge 侧做：pi 到点会用自己的默认值 resolve，不再等客户端；
+   * 但 bridge/云端并不知道这件事，条目会一直留着，状态对账时又被推回手机，
+   * 于是"没有审批的"越积越多（实测反馈：审批超额后毫无意义地堆积）。
+   */
+  #pruneExpiredApprovals(): void {
+    const now = Date.now();
+    for (const [requestId, entry] of this.#uiOwner) {
+      if (now <= entry.expiresAt) continue;
+      this.#uiOwner.delete(requestId);
+      const task = entry.child.task;
+      if (!task) continue;
+      task.state = "running";
+      this.#opts.log("审批超时，已丢弃", { requestId, taskId: task.req.taskId });
+      // 让手机把弹层收掉并恢复"进行中"（pi 仍在跑，只是这次调用被默认拒绝）
+      this.#emit(task, Up.taskStarted, this.#taskPayload(task));
+    }
+  }
+
   snapshot(): {
     tasks: Array<{
       taskId: string;
       status: "running" | "queued" | "awaiting_approval";
-      approval?: { requestId: string; method: string; title?: string; message?: string; options?: string[]; taskId: string };
+      approval?: {
+        requestId: string;
+        method: string;
+        title?: string;
+        message?: string;
+        options?: string[];
+        taskId: string;
+        expiresAt?: number;
+      };
     }>;
   } {
     const tasks: Array<{
       taskId: string;
       status: "running" | "queued" | "awaiting_approval";
-      approval?: { requestId: string; method: string; title?: string; message?: string; options?: string[]; taskId: string };
+      approval?: {
+        requestId: string;
+        method: string;
+        title?: string;
+        message?: string;
+        options?: string[];
+        taskId: string;
+        expiresAt?: number;
+      };
     }> = [];
 
     for (const task of this.#running.values()) {
@@ -475,7 +526,7 @@ export class Runner {
       };
       if (task.state === "awaiting_approval") {
         const approval = [...this.#uiOwner.values()].find(
-          (item) => item.child.task?.req.taskId === task.req.taskId,
+          (item) => item.child.task?.req.taskId === task.req.taskId && Date.now() <= item.expiresAt,
         );
         if (approval) {
           const request = approval.request;
@@ -486,6 +537,7 @@ export class Runner {
             message: typeof request.message === "string" ? request.message : undefined,
             options: Array.isArray(request.options) ? (request.options as string[]) : undefined,
             taskId: task.req.taskId,
+            expiresAt: approval.expiresAt,
           };
         }
       }
@@ -1003,7 +1055,16 @@ export class Runner {
 
   #forwardUiRequest(child: Child, req: UiRequest): void {
     const task = child.task;
-    this.#uiOwner.set(req.id, { child, request: req });
+    // notify/setStatus 这类只通知不等待响应的方法不该进审批队列：
+    // 它们没有 response 可回，混进来只会被当成"永远不批"的待办（实测积压来源之一）
+    if (!DIALOG_METHODS.has(String(req.method ?? ""))) {
+      this.#opts.log("忽略非对话框 UI 请求", { method: String(req.method ?? "") });
+      return;
+    }
+    const timeoutMs = typeof req.timeout === "number" && req.timeout > 0
+      ? req.timeout
+      : this.#opts.approvalTimeoutMs ?? 90_000;
+    this.#uiOwner.set(req.id, { child, request: req, expiresAt: Date.now() + timeoutMs });
     if (task) {
       task.state = "awaiting_approval";
       task.lastSummaryAt = 0;
@@ -1018,6 +1079,8 @@ export class Runner {
           title: req.title,
           message: req.message,
           options: req.options,
+          // 手机端据此显示剩余时间，过点就自动收起（pi 侧已按默认值处理）
+          expiresAt: Date.now() + timeoutMs,
           taskTitle: task ? basename(task.workspace) : undefined,
         },
       }),

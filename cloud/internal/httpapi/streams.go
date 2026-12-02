@@ -390,7 +390,10 @@ func (s *Server) reconcileState(ctx context.Context, dev model.Device, env proto
 			}
 
 			// 有待审批的：把弹层重新推给手机，否则重启后用户永远点不了
-			if entry.Approval != nil {
+			// 但已过期的不推：pi 那边早已按 timeout 自行 resolve，再推就是无意义的
+			// 待办（实测反馈：失效审批会在手机上越积越多）。ExpiresAt=0 表示老版
+			// bridge 没带这个字段，按“未知”处理，不能因此漏推。
+			if entry.Approval != nil && (entry.Approval.ExpiresAt == 0 || entry.Approval.ExpiresAt > now) {
 				approval := entry.Approval
 				uiEnv, err := protocol.New(protocol.TypeUIRequest, now).WithPayload(map[string]any{
 					"requestId": approval.RequestID,
@@ -399,6 +402,7 @@ func (s *Server) reconcileState(ctx context.Context, dev model.Device, env proto
 					"message":   approval.Message,
 					"options":   approval.Options,
 					"taskId":    approval.TaskID,
+					"expiresAt": approval.ExpiresAt,
 				})
 				if err == nil {
 					uiEnv.PairID = protocol.RefPair(pair.ID)

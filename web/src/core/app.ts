@@ -105,6 +105,8 @@ export class AppController {
   #listeners = new Set<() => void>();
   #pollTimer: ReturnType<typeof setTimeout> | null = null;
   #tasksTimer: ReturnType<typeof setInterval> | null = null;
+  /** 过期审批清扫：等审批时没有帧进来，只能自己定时扫 */
+  #approvalTimer: ReturnType<typeof setInterval> | null = null;
   /** #recoverCredentials 的重入锁：401 会连发，只处理一次 */
   #recovering = false;
 
@@ -392,6 +394,7 @@ export class AppController {
     this.#sseStatus = "idle";
     if (this.#tasksTimer) {
       clearInterval(this.#tasksTimer);
+      if (this.#approvalTimer) clearInterval(this.#approvalTimer);
       this.#tasksTimer = null;
     }
   }
@@ -470,6 +473,9 @@ export class AppController {
   #startTaskRefresh(pairToken: string): void {
     if (this.#tasksTimer) clearInterval(this.#tasksTimer);
     this.#tasksTimer = setInterval(() => void this.#refreshTasks(pairToken), TASKS_REFRESH_MS);
+    if (this.#approvalTimer) clearInterval(this.#approvalTimer);
+    // pi 的审批 90s 就自行 resolve 了，弹窗过点必须自己收掉
+    this.#approvalTimer = setInterval(() => this.store.sweepApprovals(), 5_000);
   }
 
   async #refreshWorkspaces(pairToken: string): Promise<void> {

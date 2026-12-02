@@ -206,6 +206,73 @@ func TestReconcileRepublishesApproval(t *testing.T) {
 	}
 }
 
+// 已过期的审批不该再推：pi 侧 timeout 到点会自己按默认值拒绝，
+// 再推给手机就是一个永远点不动、越积越多的待办（实测反馈）。
+func TestReconcileSkipsExpiredApproval(t *testing.T) {
+	e := newEnv(t)
+	pairRef, pairToken, conn, ctx := setupPairedBridge(t, e)
+
+	pairID, _ := protocol.ParseRef(pairRef, "p")
+	taskID := model.NewID()
+	started := time.Now().UnixMilli()
+	if err := e.store.UpsertTask(ctx, model.Task{
+		ID: taskID, PairID: pairID, Workspace: "/work/a", Status: "awaiting_approval", Title: "t", StartedAt: &started,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	taskRef := protocol.RefTask(taskID)
+
+	sseReq, _ := http.NewRequest("GET", e.srv.URL+"/sse?pairId="+pairRef, nil)
+	sseReq.Header.Set("Authorization", "Bearer "+pairToken)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+	reader := newSSEReader(sseResp.Body)
+	reader.next() // stream.hello
+
+	sendSnapshot(t, conn, ctx, []protocol.SnapshotTask{{
+		TaskID: taskRef,
+		Status: "awaiting_approval",
+		Approval: &protocol.SnapshotApproval{
+			RequestID: "req-expired",
+			Method:    "confirm",
+			Title:     "远程审批：bash",
+			TaskID:    taskRef,
+			ExpiresAt: time.Now().Add(-time.Minute).UnixMilli(),
+		},
+	}})
+
+	// 在后台读，1.5s 内不应出现 ui.request（reader.next() 会阻塞等数据，
+	// 直接在主线程循环会挂死整个测试）
+	events := make(chan sseEvent, 16)
+	go func() {
+		for {
+			ev, ok := reader.next()
+			if !ok {
+				close(events)
+				return
+			}
+			events <- ev
+		}
+	}()
+	deadline := time.After(1500 * time.Millisecond)
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			if ev.event == protocol.TypeUIRequest {
+				t.Fatalf("过期审批不应重推: %s", ev.data)
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
 // bridge 离线时，库里的非终态状态不可信 → 视图层返回 stale，但不改库。
 func TestOfflineBridgeShowsStale(t *testing.T) {
 	e := newEnv(t)

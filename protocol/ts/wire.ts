@@ -133,6 +133,11 @@ export interface StreamHelloPayload {
 
 /** 审批请求载荷（云 → 手机），由 bridge 的 extension_ui_request 映射而来 */
 export interface UiRequestPayload {
+  /**
+   * 审批的截止时刻（unix ms）。pi 侧按 timeout 会自行按默认值 resolve，
+   * 过了这个点再展示就是无意义的待办（会积压）。
+   */
+  expiresAt?: number;
   requestId: string;
   method: "confirm" | "select" | "input" | "editor" | string;
   title?: string;

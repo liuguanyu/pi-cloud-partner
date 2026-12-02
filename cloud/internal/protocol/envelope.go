@@ -239,6 +239,8 @@ type SnapshotApproval struct {
 	Message   string   `json:"message,omitempty"`
 	Options   []string `json:"options,omitempty"`
 	TaskID    string   `json:"taskId"`
+	// ExpiresAt 是 pi 侧 timeout 的截止时刻；过了就不要再推给手机
+	ExpiresAt int64 `json:"expiresAt,omitempty"`
 }
 
 // UIResponse 回填 pi 的 extension_ui_response。
