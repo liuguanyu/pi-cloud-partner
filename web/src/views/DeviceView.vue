@@ -58,6 +58,10 @@ const copied = ref(false);
 const activeAtStart = ref<string>("");
 /** 配对刚成功（用于给一次明确的反馈，而不是静默跳转） */
 const justPaired = ref(false);
+/** 临时禁止休眠（caffeinate）。默认不开，手动切换；可选时长到点自动恢复 */
+const keepAwake = ref<{ active: boolean; until?: number; minutes?: number }>({ active: false });
+const KEEP_AWAKE_CHOICES = [30, 60, 120, 480];
+const keepAwakeMinutes = ref<number>(60);
 const now = ref(Date.now());
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -85,6 +89,21 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(err?.message ?? err?.error ?? `HTTP ${response.status}`);
   }
   return payload as T;
+}
+
+async function toggleKeepAwake(on: boolean): Promise<void> {
+  busy.value = true;
+  error.value = "";
+  try {
+    keepAwake.value = await call<{ active: boolean; until?: number; minutes?: number }>(
+      "/api/local/keep-awake",
+      { method: "POST", body: JSON.stringify({ on, minutes: keepAwakeMinutes.value }) },
+    );
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    busy.value = false;
+  }
 }
 
 async function refreshSessions(): Promise<void> {
@@ -149,6 +168,11 @@ async function refreshStatus(): Promise<void> {
     status.value = await call<LocalStatus>("/api/local/status");
   } catch {
     /* 忽略：可能 bridge 正在重启 */
+  }
+  try {
+    keepAwake.value = await call<{ active: boolean; until?: number; minutes?: number }>("/api/local/keep-awake");
+  } catch {
+    /* 旧版 bridge 没有这个接口，忽略 */
   }
 }
 
@@ -331,6 +355,32 @@ onUnmounted(() => {
       <button class="primary wide" :disabled="busy" @click="startPairing">生成配对码</button>
     </section>
 
+    <section v-if="active" class="card keep-awake">
+      <h2>临时禁止休眠</h2>
+      <p class="muted small">
+        电脑一睡，手机就连不上、任务会停在半截。下班把活儿交给手机前可以先开着。
+        只阻止系统空闲休眠（屏幕该灭还是灭），不修改任何系统设置，关机/重启/关掉本页即可自动恢复。
+      </p>
+
+      <div v-if="keepAwake.active" class="ka-on" role="status">
+        <span class="ka-dot" /> 保持唤醒中
+        <span v-if="keepAwake.until" class="muted small">
+          · {{ keepAwake.minutes }} 分钟后自动恢复（{{ new Date(keepAwake.until).toLocaleTimeString() }}）
+        </span>
+        <span v-else class="muted small">· 保持到手动关闭</span>
+      </div>
+
+      <div class="ka-row">
+        <select v-model.number="keepAwakeMinutes" :disabled="busy" aria-label="保持时长">
+          <option v-for="m in KEEP_AWAKE_CHOICES" :key="m" :value="m">
+            {{ m >= 60 ? m / 60 + ' 小时' : m + ' 分钟' }}
+          </option>
+        </select>
+        <button v-if="!keepAwake.active" class="primary" :disabled="busy" @click="toggleKeepAwake(true)">开启</button>
+        <button v-else :disabled="busy" @click="toggleKeepAwake(false)">关闭</button>
+      </div>
+    </section>
+
     <section v-if="active" class="card handoff">
       <h2>交接会话到手机</h2>
       <p class="muted small">
@@ -404,7 +454,12 @@ header { margin-bottom: 18px; }
 }
 .card + .card { margin-top: 12px; }
 
-/* ── 交接会话卡片 ── */
+/* ── 交接会话卡片 ── */.ka-row { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.ka-row select { flex: 1; min-width: 0; }
+.ka-row button { flex: 0 0 auto; padding: 10px 18px; }
+.ka-on { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 13px; color: #3fb950; }
+.ka-dot { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; box-shadow: 0 0 0 3px rgba(63, 185, 80, .15); }
+
 .handoff h2 { margin-bottom: 6px; }
 .handoff > p.muted.small { line-height: 1.6; }
 .ghost-btn {

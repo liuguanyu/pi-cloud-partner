@@ -46,6 +46,11 @@ export interface ConsoleOptions {
   deviceName: string;
   workspaces: string[];
   sessionDir?: string;
+  /** 临时禁止休眠：开启/关闭/查询（由 daemon 注入，内部用 caffeinate） */
+  keepAwake?: {
+    get: () => { active: boolean; until?: number };
+    set: (on: boolean, minutes?: number) => { active: boolean; until?: number };
+  };
   /** bridge 自身状态，供页面展示 */
   status: () => Record<string, unknown>;
   log: (msg: string, data?: Record<string, unknown>) => void;
@@ -209,6 +214,25 @@ async function handleApi(
       send(200, { ...result, url: base + "/#/t/" + encodeURIComponent(result.taskId) });
       return;
     }
+    case "GET /api/local/keep-awake": {
+      send(200, opts.keepAwake?.get() ?? { active: false });
+      return;
+    }
+
+    case "POST /api/local/keep-awake": {
+      // 会影响整台机器的电源状态，必须同源（防 CSRF）
+      if (origin !== `http://${req.headers.host}`) {
+        send(403, { error: "forbidden", message: "请从本机控制台操作" });
+        return;
+      }
+      const body = (await readJson(req)) as { on?: boolean; minutes?: number } | null;
+      const minutes = Number.isFinite(body?.minutes) ? Math.max(1, Math.min(480, Number(body?.minutes))) : undefined;
+      const result = opts.keepAwake?.set(Boolean(body?.on), minutes) ?? { active: false };
+      opts.log("保持唤醒已切换", { on: Boolean(body?.on), minutes, active: result.active });
+      send(200, result);
+      return;
+    }
+
     case "GET /api/local/status":
       send(200, { ...opts.status(), server: base, device: opts.deviceName });
       return;

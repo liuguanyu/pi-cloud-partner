@@ -21,6 +21,7 @@ import { loadConfig, loadCredentials, bridgeDir } from "./cloud/config.ts";
 import { Down, Up, envelope, type Envelope } from "./cloud/protocol.ts";
 import { Runner, type TaskRequest } from "./cloud/runner.ts";
 import { startConsole, type ConsoleHandle } from "./local/console.ts";
+import { KeepAwake } from "./local/keepawake.ts";
 import { scanWorkspaces, type DirEntry } from "./cloud/dirtree.ts";
 import { materializeBlobs, type BlobRef } from "./cloud/attachments.ts";
 import { createUploader } from "./cloud/blobupload.ts";
@@ -318,8 +319,14 @@ async function main(): Promise<void> {
   // 启动即上报一次容量，手机端好显示 0/2
   client.send(envelope(Up.capacity, { payload: runner.capacity() }));
 
+  // 临时禁止休眠：默认不开启，由本地控制台手动开关。
+  // 「下班把活儿交给手机」时最有用——机器一睡手机就连不上。
+  let keepAwake: KeepAwake | null = null;
+
   let consoleHandle: ConsoleHandle | null = null;
   if (cfg.deviceConsolePort > 0) {
+    keepAwake = new KeepAwake({ log });
+
     consoleHandle = await startConsole({
       port: cfg.deviceConsolePort,
       distDir: cfg.deviceConsoleDist ?? resolve(HERE, "..", "..", "web", "dist"),
@@ -328,6 +335,10 @@ async function main(): Promise<void> {
       deviceName: cfg.name,
       workspaces: cfg.workspaces,
       sessionDir: cfg.sessionDir,
+      keepAwake: {
+        get: () => keepAwake?.state() ?? { active: false },
+        set: (on, minutes) => keepAwake?.set(on, minutes) ?? { active: false },
+      },
       status: () => ({
         online: client.status === "online",
         deviceId: creds.deviceId,
@@ -345,6 +356,8 @@ async function main(): Promise<void> {
     stopping = true;
     log(`收到 ${signal}，正在关闭`);
     client.stop();
+    // 退出前释放休眠断言：不依赖 caffeinate 的 -w 兜底，保证不留下「已禁止休眠」状态
+    keepAwake?.disable();
     await consoleHandle?.close();
     await runner.shutdown();
     process.exit(0);

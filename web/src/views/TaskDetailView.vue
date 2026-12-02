@@ -52,14 +52,23 @@ watch(queue, (list) => {
   if (queueEl.value) queueEl.value.scrollTop = queueEl.value.scrollHeight;
   void list;
 });
-// 已结束（settled/failed/cancelled）的任务可以续聊（follow_up），但 interrupted
-// 不行：那是 bridge 重启造成的，磁盘会话可能停在半截，先重开任务更稳妥
+// 终态任务都能试着续聊：
+//   settled / failed / cancelled —— 正常结束，会话仍在磁盘上
+//   interrupted（state_lost）—— 电脑重启或断连导致运行状态丢了，但 pi 每写完
+//   一条消息就落盘，会话文件是完整的，所以续聊安全（之前一律禁止过于保守）
+// 只有「从未真正开始」的两种不能续：not_started / spawn_failed，只能重建。
 const resumable = computed(() => {
   const st = props.task?.status;
   const reason = props.task?.exitReason;
-  return Boolean(st) && terminal.value && st !== "interrupted" && reason !== "not_started" && reason !== "spawn_failed";
+  return Boolean(st) && terminal.value && reason !== "not_started" && reason !== "spawn_failed";
 });
-const canSend = computed(() => (!terminal.value || resumable.value) && draft.value.trim().length > 0);
+const canSend = computed(
+  () => (!terminal.value || resumable.value) && draft.value.trim().length > 0,
+);
+/** 中断的任务给一句解释，避免用户以为会话本身坏了 */
+const interruptedHint = computed(
+  () => props.task?.status === "interrupted" || props.task?.exitReason === "state_lost",
+);
 /** 这两个退出原因说明任务从未真正开始：续聊无意义，只能重建 */
 const canRecreate = computed(() => {
   const reason = props.task?.exitReason;
@@ -205,7 +214,11 @@ function send(): void {
         </button>
 
         <div v-if="props.task.exitReason && terminal" class="exit muted">
-          结束原因：{{ props.task.exitReason }}
+          <template v-if="interruptedHint">
+            任务被中断（电脑端重启或连接断开，运行状态没来得及同步）。
+            会话内容仍在电脑上，直接在下面继续对话即可。
+          </template>
+          <template v-else>结束原因：{{ props.task.exitReason }}</template>
         </div>
       </template>
     </div>
@@ -248,7 +261,7 @@ function send(): void {
           !terminal
             ? '插话（steer），不新建任务'
             : resumable
-              ? '任务已完成，继续对话（不新建任务）'
+              ? '继续对话（同一个会话，不新建任务）'
               : '任务已结束'
         "
         @keydown.enter.exact.prevent="send"

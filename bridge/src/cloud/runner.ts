@@ -206,7 +206,9 @@ export class Runner {
       const { findSessionFile } = await import("./history.ts");
       const sessionFile = await findSessionFile(sessionId, this.#opts.sessionDir);
       if (!sessionFile) throw new Error("原会话文件已不存在");
-      const localWork = await this.#terminalBusy(workspace, fallback?.workspace);
+      // 把「正要续聊的这个会话」排除掉：bridge 重启会杀掉自己的子进程，
+      // 会话文件的 mtime 就在几十秒内，否则会被误判成"人在终端里用"而拒绝续聊。
+      const localWork = await this.#terminalBusy(workspace, fallback?.workspace, [sessionId]);
       if (localWork.busy) throw new Error("Mac 终端近期使用过此目录，请退出终端会话并稍后重试");
       const key = this.#childKey(workspace, model);
       for (const [childKey, child] of this.#children) {
@@ -578,9 +580,14 @@ export class Runner {
    *  - 排除自己子进程的 sessionId（否则自己的写入会被当成"人在用"）
    *  - 同时查归一化前后的路径（软链会让会话目录名不一致）
    */
-  async #terminalBusy(workspace: string, rawWorkspace?: string): Promise<{ busy: boolean; ageMs?: number }> {
+  async #terminalBusy(
+    workspace: string,
+    rawWorkspace?: string,
+    /** 明确不算"别人在用"的会话（例如刚被自己重启杀掉、正要续聊的那个） */
+    ignoreSessionIds?: string[],
+  ): Promise<{ busy: boolean; ageMs?: number }> {
     if (this.#opts.terminalBusyWindowMs <= 0) return { busy: false };
-    const own = new Set<string>();
+    const own = new Set<string>(ignoreSessionIds ?? []);
     for (const child of this.#children.values()) {
       if (child.sessionId) own.add(child.sessionId);
     }

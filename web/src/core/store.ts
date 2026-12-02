@@ -191,6 +191,7 @@ export class TaskStore {
           else if (!isTerminal(payload.status)) task.exitReason = undefined;
           if (payload.status === "interrupted") task.settledAt = task.settledAt ?? env.ts;
           else if (!isTerminal(payload.status)) task.settledAt = undefined;
+          if (isTerminal(payload.status)) this.#closeDanglingTools(task);
         }
         break;
       }
@@ -359,6 +360,7 @@ export class TaskStore {
 
     // 终态任务不该再挂着审批弹层（pi 侧超时拒绝后可能不再发新事件）
     if (nextStatus === "settled" || nextStatus === "failed" || nextStatus === "cancelled") {
+      this.#closeDanglingTools(task);
       if (task.pendingApproval) {
         this.#approvals.delete(task.pendingApproval.requestId);
         task.pendingApproval = undefined;
@@ -611,6 +613,18 @@ export class TaskStore {
       task.pendingApproval = approval;
       task.status = "awaiting_approval";
       this.#recordCursor(task, env);
+    }
+  }
+
+  /**
+   * 任务已经终止（含 interrupted）但工具块还挂着「运行中」。
+   *
+   * 原因：桥接/电脑端重启时 tool_execution_end 永远不会到了。不收尾的话，
+   * 详情页会永久显示一排“运行中”，看着像还在干活（实测踩过）。
+   */
+  #closeDanglingTools(task: MutableTask): void {
+    for (const block of task.blocks) {
+      if (block.kind === "tool" && !block.done) block.done = true;
     }
   }
 

@@ -104,7 +104,12 @@ watch(
 // 交接来的会话：Mac 那边可能又继续聊了。打开详情时主动拉一次最新历史；
 // bridge 会用会话文件指纹比对，没变化就不回包，所以重复调用很便宜。
 watch(
-  () => [activeTask.value?.taskId, activeTask.value?.status] as const,
+  // 用字符串做 key：数组字面量每次求值都是新引用，会让 watch 在每次 store
+  // 更新时都触发（实测 4 秒内重读 4 次历史）
+  () => {
+    const task = activeTask.value;
+    return task ? `${task.taskId}|${task.status}|${task.handoff ? 1 : 0}` : "";
+  },
   () => {
     const task = activeTask.value;
     if (!task?.handoff) return;
