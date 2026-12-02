@@ -64,6 +64,7 @@ export interface DirEntry {
 
 export interface WorkspacesResult {
   online: boolean;
+  defaultModel?: string;
   workspaces: string[];
   /** 白名单下扫描出的候选目录，供选择器使用 */
   dirs?: DirEntry[];
@@ -87,6 +88,8 @@ export interface TaskStartInput {
   prompt: string;
   workspace: string;
   isolation?: "shared" | "worktree";
+  /** 本次任务使用的 provider/model-id；留空 = PC 端 bridge 配置的默认模型 */
+  model?: string;
   /** 手机上传的附件：图片会直接喂给模型，其它落地到工作区 */
   blobs?: BlobRef[];
 }
@@ -175,6 +178,16 @@ export class ApiClient {
 
   workspaces(pairToken: string, pairId: string): Promise<WorkspacesResult> {
     return this.#json("GET", `/api/workspaces?pairId=${encodeURIComponent(pairId)}`, { kind: "bearer", token: pairToken }, undefined);
+  }
+
+  /** 下发控制命令；查询类（args 为空）的应答走 SSE 的 control.result。 */
+  control(pairToken: string, pairId: string, name: string, args: string[] = []): Promise<{ status: string }> {
+    return this.#json(
+      "POST",
+      `/api/control?pairId=${encodeURIComponent(pairId)}`,
+      { kind: "bearer", token: pairToken },
+      { name, args, raw: args.join(" ") },
+    );
   }
 
   tasks(pairToken: string, pairId: string): Promise<{ tasks: TaskSummary[] }> {

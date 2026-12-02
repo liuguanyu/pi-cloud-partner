@@ -191,6 +191,8 @@ type Blob struct {
 
 // Task 是云端只保存的「摘要」，不含任何会话正文。
 type Task struct {
+	// Model 是该任务实际使用的模型（provider/model-id，空=当时未记录）
+	Model         string
 	ID            ID
 	PairID        ID
 	Workspace     string

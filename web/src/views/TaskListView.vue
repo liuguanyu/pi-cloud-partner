@@ -23,6 +23,9 @@ const props = defineProps<{
   workspaces: string[];
   /** 白名单下扫描出的候选目录（git 仓库排在前面） */
   dirs: DirEntry[];
+  /** bridge 上 pi 的可用模型，空数组时退化为手动输入 */
+  models: string[];
+  defaultModel?: string;
   capacity?: Capacity;
   bridgeOnline: boolean;
   /** 首次同步完成前不要断言"离线" */
@@ -41,14 +44,17 @@ interface BlobRef {
 }
 
 const emit = defineEmits<{
-  create: [input: { prompt: string; workspace: string; isolation: "shared" | "worktree"; blobs: BlobRef[] }];
+  create: [input: { prompt: string; workspace: string; isolation: "shared" | "worktree"; model?: string; blobs: BlobRef[] }];
   open: [taskId: string];
   upload: [files: FileList];
+  refreshModels: [];
 }>();
 
 const prompt = ref("");
 const workspace = ref(props.workspaces[0] ?? "");
 const isolation = ref<"shared" | "worktree">("shared");
+/** 留空 = 沿用 PC 端 bridge 配置的默认模型 */
+const model = ref("");
 const showComposer = ref(false);
 const manualMode = ref(false);
 /** 已上传成功的附件 */
@@ -108,8 +114,12 @@ const forceSubmit = ref(false);
 /** 从失败任务带回来、但已失效的原目录（仅作提示，不预填输入框） */
 const staleWorkspace = ref("");
 
+/** 与云端 taskStartBody 的校验保持一致：provider/model-id，或留空 */
+const modelValid = computed(() => model.value.trim() === "" || /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.:/-]+$/.test(model.value.trim()));
+
 const canCreate = computed(
   () =>
+    modelValid.value &&
     props.primed &&
     props.bridgeOnline &&
     prompt.value.trim().length > 0 &&
@@ -174,6 +184,7 @@ function submit(): void {
     prompt: prompt.value.trim(),
     workspace: workspace.value,
     isolation: isolation.value,
+    ...(model.value.trim() ? { model: model.value.trim() } : {}),
     blobs: attachments.value.map(({ blobId, kind, name, mimeType }) => ({ blobId, kind, name, mimeType })),
   });
   prompt.value = "";
@@ -212,6 +223,10 @@ function statusLabel(status: string): string {
       </span>
       <span v-if="capacityText" class="muted">· {{ capacityText }}</span>
     </div>
+
+    <p v-if="props.bridgeOnline && props.defaultModel" class="model-name muted">
+      默认模型 <code>{{ props.defaultModel }}</code>
+    </p>
 
     <PwaHint />
 
@@ -271,6 +286,33 @@ function statusLabel(status: string): string {
         <input v-model="isolation" type="checkbox" :true-value="'worktree'" :false-value="'shared'" />
         <span>worktree 隔离（同一仓库并行跑时用）</span>
       </label>
+      <label class="field">
+        <span class="label muted">
+          模型
+          <button
+            v-if="props.models.length === 0"
+            type="button"
+            class="link refresh-models"
+            @click.prevent="emit('refreshModels')"
+          >
+            重新获取
+          </button>
+        </span>
+        <select v-if="props.models.length > 0" v-model="model">
+          <option value="">{{ props.defaultModel ? `默认（${props.defaultModel}）` : "默认（PC 配置）" }}</option>
+          <option v-for="m in props.models" :key="m" :value="m">{{ m }}</option>
+        </select>
+        <input
+          v-else
+          v-model="model"
+          class="mono"
+          placeholder="provider/model-id（留空用默认）"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+        />
+        <p v-if="!modelValid" class="warn-text">格式应为 provider/model-id，例如 anthropic/claude-sonnet-4-5</p>
+      </label>
       <textarea v-model="prompt" rows="3" placeholder="要它做什么？例：修一下登录接口的 500" />
 
       <div v-if="attachments.length > 0 || uploading" class="attach-list">
@@ -299,6 +341,7 @@ function statusLabel(status: string): string {
 <style scoped>
 .wrap { padding: 14px 14px calc(90px + env(safe-area-inset-bottom)); max-width: 620px; margin: 0 auto; }
 
+.model-name { margin: 0 0 10px; font-size: 12px; overflow-wrap: anywhere; }
 .meta { display: flex; align-items: center; gap: 7px; font-size: 12px; padding: 4px 2px 10px; }
 
 .notice {
@@ -365,6 +408,7 @@ function statusLabel(status: string): string {
   cursor: pointer;
 }
 .warn-inline { color: var(--warn); }
+.refresh-models { margin-left: 8px; }
 .warn-text {
   margin: 6px 0 0;
   font-size: 12px;

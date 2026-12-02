@@ -31,7 +31,7 @@ export type Block =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
   | { kind: "tool"; toolCallId: string; toolName: string; argsText: string; resultText?: string; isError?: boolean; durationMs?: number; done: boolean }
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; optimistic?: boolean }
   | { kind: "image"; data: string; mimeType: string }
   | { kind: "blobImage"; blobId: string; mimeType?: string; name?: string }
   | { kind: "file"; blobId: string; name: string; mimeType?: string; bytes?: number; note?: string };
@@ -43,6 +43,7 @@ export interface ApprovalRequest extends UiRequestPayload {
 
 export interface TaskView {
   taskId: string;
+  model?: string;
   title: string;
   workspace: string;
   isolation: string;
@@ -164,14 +165,28 @@ export class TaskStore {
       case Up.taskTitleUpdated:
         this.#applyTaskLifecycle(env);
         break;
+      case Up.model: {
+        // 只更新模型，不改状态（老任务补齐用；不能把它"复活"成 running）
+        const payload = (env.payload ?? {}) as { taskId?: string; model?: string };
+        const taskId = payload.taskId ?? env.taskId;
+        if (taskId && typeof payload.model === "string" && payload.model) {
+          this.#task(taskId).model = payload.model;
+          this.#touch();
+        }
+        break;
+      }
       case Up.taskState: {
         const payload = (env.payload ?? {}) as { taskId?: string; status?: string; exitReason?: string };
         const taskId = payload.taskId ?? env.taskId;
         if (taskId && payload.status) {
           const task = this.#task(taskId);
           task.status = payload.status;
+          // 活跃态（follow_up 重跑 / 快照校正）必须清掉上一轮的结束标记，
+          // 否则「结束原因: completed」会和 running 状态并存。
           if (payload.exitReason) task.exitReason = payload.exitReason;
+          else if (!isTerminal(payload.status)) task.exitReason = undefined;
           if (payload.status === "interrupted") task.settledAt = task.settledAt ?? env.ts;
+          else if (!isTerminal(payload.status)) task.settledAt = undefined;
         }
         break;
       }
@@ -201,7 +216,7 @@ export class TaskStore {
   }
 
   /** 用 HTTP 拉到的任务摘要补齐 SSE 没见过的任务（冷启动场景）。 */
-  mergeSummaries(summaries: Array<{ taskId: string; title: string; workspace: string; status: string; isolation: string; startedAt?: number; settledAt?: number; exitReason?: string }>): void {
+  mergeSummaries(summaries: Array<{ taskId: string; title: string; workspace: string; status: string; isolation: string; startedAt?: number; settledAt?: number; exitReason?: string; model?: string }>): void {
     for (const s of summaries) {
       const existing = this.#tasks.get(s.taskId);
       if (existing) {
@@ -210,6 +225,14 @@ export class TaskStore {
         if (!existing.startedAt) existing.startedAt = s.startedAt;
         if (!existing.settledAt) existing.settledAt = s.settledAt;
         if (!existing.exitReason) existing.exitReason = s.exitReason;
+        // 模型只在本地缺失时补：实时事件里的更权威
+        if (!existing.model && s.model) existing.model = s.model;
+        // 现有状态（SSE 实时）是权威：它活着就说明上一轮的结束标记作废。
+        // 不按摘要的 status 判断，否则过期摘要会把已确认的终态原因抹掉。
+        if (!isTerminal(existing.status)) {
+          existing.exitReason = undefined;
+          existing.settledAt = undefined;
+        }
         // 不要用摘要覆盖实时状态（SSE 更新鲜）
         continue;
       }
@@ -221,8 +244,9 @@ export class TaskStore {
         status: s.status,
         cursor: 0,
         startedAt: s.startedAt,
-        settledAt: s.settledAt,
-        exitReason: s.exitReason,
+        // 冷启动摘要若本身是活跃态，就不该带终态的结束标记
+        settledAt: isTerminal(s.status) ? s.settledAt : undefined,
+        exitReason: isTerminal(s.status) ? s.exitReason : undefined,
         lastLine: "",
         blocks: [],
         pendingSteers: [],
@@ -287,8 +311,9 @@ export class TaskStore {
 
     if (typeof payload.workspace === "string") task.workspace = payload.workspace;
     if (typeof payload.isolation === "string") task.isolation = payload.isolation;
+    if (typeof payload.model === "string") task.model = payload.model || undefined;
     if (typeof payload.title === "string" && payload.title) task.title = payload.title;
-    if (typeof payload.exitReason === "string") task.exitReason = payload.exitReason;
+    if (typeof payload.exitReason === "string" && payload.exitReason) task.exitReason = payload.exitReason;
     if (typeof payload.queuePosition === "number") task.queuePosition = payload.queuePosition;
     if (typeof payload.holdReason === "string") task.holdReason = payload.holdReason;
 
@@ -306,6 +331,12 @@ export class TaskStore {
       // 任务真正开始/结束后，「终端占用」的挂起提示就不再成立
       if (nextStatus === "running" || nextStatus === "settled" || nextStatus === "failed") {
         task.holdReason = undefined;
+      }
+      // follow_up 让任务重回活跃态：清掉上一轮的结束标记。
+      // 必须从 payload 读 exitReason 之后再清，否则会把本轮 failed 原因抹掉。
+      if (!isTerminal(nextStatus)) {
+        task.exitReason = undefined;
+        task.settledAt = undefined;
       }
     }
 
@@ -344,6 +375,9 @@ export class TaskStore {
         if (message?.role === "assistant") {
           task.segmentStart = task.blocks.length;
           task.status = "running";
+          // 新回合开跑，上一轮的结束标记必然失效（SSE 重放时尤其重要）
+          task.exitReason = undefined;
+          task.settledAt = undefined;
         }
         break;
       }
@@ -365,7 +399,17 @@ export class TaskStore {
           task.segmentStart = undefined;
         } else if (message?.role === "user") {
           const text = contentToText(message.content);
-          if (text) task.blocks.push({ kind: "user", text });
+          if (!text) break;
+          // 这条消息在发送时已经乐观上屏：SSE 回来只是确认，不能重复插一条。
+          // 找的是最早的未确认乐观块，连续发多条相同内容时按顺序一一对应。
+          const pending = task.blocks.find(
+            (b) => b.kind === "user" && b.optimistic && b.text === text,
+          );
+          if (pending && pending.kind === "user") {
+            pending.optimistic = undefined;
+          } else {
+            task.blocks.push({ kind: "user", text });
+          }
         }
         break;
       }
@@ -385,6 +429,13 @@ export class TaskStore {
           const last = task.blocks[task.blocks.length - 1];
           if (last && last.kind === "blobImage" && typeof rec.name === "string") last.name = rec.name;
         }
+        break;
+      }
+      case "pcp_artifact_error": {
+        // 云端上传失败：不能静默吞掉，否则用户以为文件在路上。
+        const name = String(rec.name ?? "文件");
+        const message = String(rec.message ?? "文件发送失败，请让 agent 重试");
+        task.blocks.push({ kind: "text", text: `⚠️ **发送失败**：${name} — ${message}` });
         break;
       }
       case "queue_update": {
@@ -488,6 +539,8 @@ export class TaskStore {
     const payload = (env.payload ?? {}) as {
       taskId?: string;
       blocks?: Block[];
+      /** 会话文件里读到的模型（老任务的库记录可能没有） */
+      model?: string;
       missing?: boolean;
       truncated?: boolean;
     };
@@ -495,13 +548,28 @@ export class TaskStore {
     if (!taskId) return;
     const task = this.#task(taskId);
 
+    if (typeof payload.model === "string" && payload.model) {
+      task.model = payload.model;
+    }
     if (payload.missing) {
       task.lastLine = task.lastLine || "（历史会话文件已不存在）";
       return;
     }
     if (!Array.isArray(payload.blocks) || payload.blocks.length === 0) return;
 
+    // 历史里通常已经包含刚发的消息；万一 pi 还没落盘，保留未确认的乐观块，
+    // 否则用户刚发出去的话会在历史回放时闪一下消失。
+    const pending = task.blocks.filter(
+      (b) => b.kind === "user" && b.optimistic,
+    );
     task.blocks = payload.blocks.map((block) => ({ ...block }));
+    for (const block of pending) {
+      if (block.kind === "user" && !task.blocks.some(
+        (b) => b.kind === "user" && b.text === block.text,
+      )) {
+        task.blocks.push({ ...block });
+      }
+    }
     task.historyLoaded = true;
   }
 
@@ -540,6 +608,41 @@ export class TaskStore {
     this.#touch(true);
   }
 
+  /** 请求失败时撤掉乐观入队项，避免队列里挂着一条没发出去的插话。 */
+  removeOptimisticSteer(taskId: string, text: string): void {
+    const task = this.#tasks.get(taskId);
+    if (!task) return;
+    const idx = task.pendingSteers?.lastIndexOf(text) ?? -1;
+    if (idx >= 0) {
+      task.pendingSteers.splice(idx, 1);
+      this.#touch(true);
+    }
+  }
+
+  /**
+   * 用户点发送即上屏，不等服务端往返。带 optimistic 标记，等 SSE 的
+   * message_end 到达时转为权威块；请求失败则整块撤掉。
+   */
+  optimisticUserMessage(taskId: string, text: string): void {
+    if (!text) return;
+    const task = this.#task(taskId);
+    task.blocks.push({ kind: "user", text, optimistic: true });
+    this.#touch(true);
+  }
+
+  /** 发送失败：撤掉本地乐观消息，不显示实际上没发出去的内容。 */
+  removeOptimisticUserMessage(taskId: string, text: string): void {
+    const task = this.#tasks.get(taskId);
+    if (!task) return;
+    const idx = task.blocks.findIndex(
+      (b) => b.kind === "user" && b.optimistic && b.text === text,
+    );
+    if (idx >= 0) {
+      task.blocks.splice(idx, 1);
+      this.#touch(true);
+    }
+  }
+
   // ── 内部：快照 ──────────────────────────────────────────────
 
   #touch(immediate = false): void {
@@ -572,6 +675,7 @@ export class TaskStore {
         blocks: task.blocks.map((block) => ({ ...block })),
         pendingSteers: [...(task.pendingSteers ?? [])],
       };
+      if (task.model !== undefined) copy.model = task.model;
       if (task.startedAt !== undefined) copy.startedAt = task.startedAt;
       if (task.settledAt !== undefined) copy.settledAt = task.settledAt;
       if (task.exitReason !== undefined) copy.exitReason = task.exitReason;

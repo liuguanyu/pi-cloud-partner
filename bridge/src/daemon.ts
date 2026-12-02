@@ -108,6 +108,7 @@ async function main(): Promise<void> {
     deviceToken: creds.deviceToken,
     deviceId: creds.deviceId,
     deviceName: cfg.name,
+    model: cfg.model,
     workspaces: cfg.workspaces,
     maxRunning: cfg.maxRunning,
     getLiveChildren: () => runner.capacity().liveChildren,
@@ -134,6 +135,8 @@ async function main(): Promise<void> {
           prompt?: string;
           workspace?: string;
           isolation?: string;
+          /** 本次任务指定模型（provider/model-id）；空 = bridge 配置默认 */
+          model?: string;
           images?: unknown[];
           blobs?: BlobRef[];
         };
@@ -176,6 +179,7 @@ async function main(): Promise<void> {
           workspace: payload.workspace,
           prompt,
           isolation: payload.isolation ?? "shared",
+          model: payload.model || undefined,
           images,
         };
         const result = runner.submit(req);

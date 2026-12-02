@@ -53,6 +53,9 @@ const (
 	TypeTaskFailed    = "task.failed"
 	TypeTaskCancelled = "task.cancelled"
 	TypeTaskTitleUpd  = "task.title_updated"
+	// TypeTaskModel 只携带任务使用的模型（不改状态）。用于补齐历史任务的
+	// 模型信息：bridge 从会话 JSONL 里读到后上报，云端落库供列表/详情展示。
+	TypeTaskModel = "task.model"
 
 	// 下行（cloud → bridge）
 	TypeTaskStart   = "task.start"
@@ -182,6 +185,8 @@ type BridgeHello struct {
 	Name        string     `json:"name,omitempty"`
 	MaxRunning  int        `json:"maxRunning,omitempty"`
 	LiveChildrn int        `json:"liveChildren,omitempty"`
+	// Model 是本机 pi 当前使用的模型标识，手机端直接展示（"用的哪个脑"）
+	Model string `json:"model,omitempty"`
 }
 
 // DirEntry 是候选目录（与 protocol/ts/wire.ts#DirEntry 对齐）。

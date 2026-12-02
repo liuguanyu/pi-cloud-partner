@@ -154,6 +154,7 @@ async function handleCreate(input: {
   prompt: string;
   workspace: string;
   isolation: "shared" | "worktree";
+  model?: string;
   blobs: Array<{ blobId: string; kind?: string; name?: string; mimeType?: string }>;
 }): Promise<void> {
   await run(async () => {
@@ -232,6 +233,8 @@ async function handleAnswer(
         :tasks="state.view.tasks"
         :workspaces="state.workspaces"
         :dirs="state.dirs"
+        :models="state.models"
+        :default-model="state.defaultModel"
         :capacity="state.capacity"
         :bridge-online="state.view.bridgeOnline"
         :primed="state.primed"
@@ -240,6 +243,7 @@ async function handleAnswer(
         ref="taskListRef"
         @create="handleCreate"
         @upload="handleUpload"
+        @refresh-models="run(() => actions.refreshModels())"
         :prefill-workspace="prefillWorkspace"
         @open="(taskId) => go(`#/t/${encodeURIComponent(taskId)}`)"
       />

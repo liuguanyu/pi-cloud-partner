@@ -14,7 +14,7 @@ import { CredentialStore, type StoredCredentials } from "./credential.ts";
 import { browserFingerprint } from "./fingerprint.ts";
 import { SseClient, type SseStatus } from "./sse.ts";
 import { TaskStore, type AppView } from "./store.ts";
-import type { Capacity, UiRequestPayload } from "@wire";
+import { Up, type Capacity, type UiRequestPayload } from "@wire";
 
 /**
  * 阶段。注意**没有 need-token**：L1 起手机不需要登录，
@@ -37,6 +37,9 @@ export interface AppState {
   workspaces: string[];
   /** 白名单下可选的目录（含 git 标记） */
   dirs: Array<{ path: string; name: string; depth: number; isGit: boolean }>;
+  /** bridge 上 pi 的可用模型（provider/model-id），供新建任务选择 */
+  models: string[];
+  defaultModel?: string;
   bridgeOnline: boolean;
   capacity?: Capacity;
   pairs: PairView[];
@@ -52,6 +55,17 @@ export interface AppControllerOptions {
 const APPROVAL_POLL_MS = 2_000;
 const APPROVAL_POLL_LIMIT_MS = 5 * 60_000;
 const TASKS_REFRESH_MS = 30_000;
+const MODEL_QUERY_TIMEOUT_MS = 15_000;
+
+/** /model 查询返回的是给人看的文本，只认缩进行的 provider/model-id。 */
+function parseModelOptions(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    const match = line.trim().match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.:/-]+)(?:\s+←.*)?$/);
+    if (match?.[1] && !out.includes(match[1])) out.push(match[1]);
+  }
+  return out;
+}
 
 export class AppController {
   readonly store: TaskStore;
@@ -77,6 +91,10 @@ export class AppController {
   #sseStatus: SseStatus = "idle";
   #workspaces: string[] = [];
   #dirs: Array<{ path: string; name: string; depth: number; isGit: boolean }> = [];
+  #models: string[] = [];
+  #defaultModel: string | undefined;
+  /** /model 查询的 SSE 应答等待器；同一时刻只允许一个查询 */
+  #modelWaiter: { resolve: (text: string) => void; timer: ReturnType<typeof setTimeout> } | null = null;
   #bridgeOnline = false;
   #capacity: Capacity | undefined;
   #pairs: PairView[] = [];
@@ -109,6 +127,8 @@ export class AppController {
       sseStatus: this.#sseStatus,
       workspaces: this.#workspaces,
       dirs: this.#dirs,
+      models: this.#models,
+      defaultModel: this.#defaultModel,
       bridgeOnline: this.#bridgeOnline,
       pairs: this.#pairs,
       credentials: this.#creds.load(),
@@ -172,6 +192,7 @@ export class AppController {
     this.#pairs = [];
     this.#workspaces = [];
     this.#dirs = [];
+    this.#defaultModel = undefined;
     this.#setPhase("need-pair");
   }
 
@@ -302,6 +323,20 @@ export class AppController {
         if (typeof env.seq === "number" && env.taskId && env.seq > (this.#cursors[env.taskId] ?? 0)) {
           this.#cursors[env.taskId] = env.seq;
         }
+        if (env.type === Up.controlResult && this.#modelWaiter) {
+          const payload = (env.payload ?? {}) as { name?: string; ok?: boolean; text?: string };
+          if (payload.name === "/model") {
+            const waiter = this.#modelWaiter;
+            this.#modelWaiter = null;
+            clearTimeout(waiter.timer);
+            waiter.resolve(payload.ok ? (payload.text ?? "") : "");
+          }
+        }
+        if (env.type === Up.online) {
+          void this.#refreshWorkspaces(pairToken);
+          if (this.#models.length === 0) void this.refreshModels();
+        }
+        if (env.type === Up.offline) this.#defaultModel = undefined;
         this.store.ingest(env);
       },
       onHello: (payload) => {
@@ -324,6 +359,8 @@ export class AppController {
         this.#bootId = boot || this.#bootId;
         this.store.ingestHello(payload);
         this.#bridgeOnline = payload.bridgeOn;
+        // 模型列表依赖 SSE 收到 control.result，必须在握手完成后再查
+        if (payload.bridgeOn && this.#models.length === 0) void this.refreshModels();
         this.#notify();
       },
       onStatus: (status) => {
@@ -431,6 +468,7 @@ export class AppController {
       this.#dirs = result.dirs ?? [];
       this.#bridgeOnline = result.online;
       this.#capacity = result.capacity;
+      this.#defaultModel = result.defaultModel || undefined;
       this.#primed = true;
       this.#notify();
     } catch {
@@ -467,6 +505,35 @@ export class AppController {
   }
 
   /** 把 blobId 换成可直接放进 <img src> 的签名链接（内部缓存）。 */
+  /**
+   * 从 bridge 拉取 pi 的可用模型列表。
+   * 应答不在 HTTP 响应里，而是 control.result SSE 帧，所以这里要等一跳。
+   * 查询失败不报错到界面：用户仍可手动填 provider/model-id。
+   */
+  async refreshModels(): Promise<void> {
+    const { pairToken, pairId } = this.#creds.load();
+    if (!pairToken || !pairId || !this.#bridgeOnline || this.#modelWaiter) return;
+    const text = await new Promise<string>((resolve) => {
+      const timer = setTimeout(() => {
+        this.#modelWaiter = null;
+        resolve("");
+      }, MODEL_QUERY_TIMEOUT_MS);
+      this.#modelWaiter = { resolve, timer };
+      void this.#api.control(pairToken, pairId, "/model").catch(() => {
+        if (this.#modelWaiter?.resolve === resolve) {
+          clearTimeout(timer);
+          this.#modelWaiter = null;
+          resolve("");
+        }
+      });
+    });
+    const models = parseModelOptions(text);
+    if (models.length > 0) {
+      this.#models = models;
+      this.#notify();
+    }
+  }
+
   async resolveBlobUrl(blobId: string, force = false): Promise<string> {
     const { pairToken, pairId } = this.#creds.load();
     if (!pairToken || !pairId) throw new Error("尚未就绪");
@@ -477,6 +544,7 @@ export class AppController {
     prompt: string;
     workspace: string;
     isolation?: "shared" | "worktree";
+    model?: string;
     blobs?: Array<{ blobId: string; kind?: string; name?: string; mimeType?: string }>;
   }): Promise<string> {
     const { pairToken, pairId } = this.#creds.load();
@@ -488,10 +556,20 @@ export class AppController {
   async steerTask(taskId: string, text: string, mode: "steer" | "follow_up" = "steer"): Promise<void> {
     const { pairToken, pairId } = this.#creds.load();
     if (!pairToken || !pairId) throw new Error("尚未就绪");
-    await this.#api.inputTask(pairToken, pairId, taskId, text, mode);
-    // 服务端已接受，立即上屏进插话队列。pi 的 queue_update 事件随后
-    // 到达时会用权威列表整体替换（不会重复）；队列被消费时自动出队。
+
+    // 乐观上屏：不等云端 → bridge → pi 一整圈往返，点发送就看到自己说了什么。
+    // 随后 pi 的 message_end 会把这块转为权威版本，queue_update 会校准插话队列。
+    this.store.optimisticUserMessage(taskId, text);
     if (mode === "steer") this.store.optimisticSteer(taskId, text);
+
+    try {
+      await this.#api.inputTask(pairToken, pairId, taskId, text, mode);
+    } catch (error) {
+      // 没发出去的话不能留在时间线上，否则用户以为指令已经到达。
+      this.store.removeOptimisticUserMessage(taskId, text);
+      if (mode === "steer") this.store.removeOptimisticSteer(taskId, text);
+      throw error;
+    }
   }
 
   async cancelTask(taskId: string): Promise<void> {

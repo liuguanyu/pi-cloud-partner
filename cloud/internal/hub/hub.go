@@ -38,10 +38,11 @@ type Bridge struct {
 	out      chan protocol.Envelope
 	done     chan struct{}
 
-	mu         sync.RWMutex
-	workspaces []string
-	dirs       []protocol.DirEntry
-	capacity   protocol.Capacity
+	mu           sync.RWMutex
+	workspaces   []string
+	dirs         []protocol.DirEntry
+	capacity     protocol.Capacity
+	defaultModel string
 }
 
 // Out 是发给 bridge 的下行帧通道；bridge 的写协程消费它。
@@ -69,6 +70,18 @@ func (b *Bridge) SetDirs(dirs []protocol.DirEntry) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.dirs = append([]protocol.DirEntry(nil), dirs...)
+}
+
+func (b *Bridge) SetDefaultModel(model string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.defaultModel = model
+}
+
+func (b *Bridge) DefaultModel() string {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.defaultModel
 }
 
 // Capacity 返回最近一次上报的容量。

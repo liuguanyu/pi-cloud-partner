@@ -10,12 +10,17 @@ import MarkdownText from "./MarkdownText.vue";
 const props = defineProps<{
   kind: "text" | "user" | "thinking";
   text: string;
+  /** 乐观上屏的消息：服务端还没确认，显示轻量发送中提示 */
+  optimistic?: boolean;
 }>();
 </script>
 
 <template>
   <div v-if="props.kind === 'user'" class="block user">
-    <div class="tag">你</div>
+    <div class="tag">
+      你
+      <span v-if="props.optimistic" class="sending">发送中…</span>
+    </div>
     <div class="body">{{ props.text }}</div>
   </div>
 
@@ -39,6 +44,7 @@ const props = defineProps<{
   padding: 9px 12px;
 }
 .user .tag { font-size: 11px; color: var(--accent); margin-bottom: 3px; }
+.user .sending { color: var(--fg-dim); font-weight: normal; margin-left: 6px; }
 
 .thinking { border-left: 2px solid var(--line); padding-left: 10px; }
 .thinking summary { font-size: 12px; color: var(--fg-dim); cursor: pointer; }

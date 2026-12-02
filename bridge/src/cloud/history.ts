@@ -46,6 +46,14 @@ export interface HistoryOptions {
 
 export interface HistoryResult {
   blocks: HistoryBlock[];
+  /**
+   * 该段会话实际使用的模型（provider/id）。
+   *
+   * 老任务的库记录里没有模型（当时还没采集），但 pi 的会话 JSONL 每条消息
+   * 都带 provider + modelId —— 回放历史时顺手取出来，手机端就能显示老任务
+   * 用的是什么模型，也能借此把库里的空值补上。
+   */
+  model?: string;
   /** 会话文件不存在（被删/被清理/换了机器） */
   missing?: boolean;
   /** 命中条数上限，前面的内容被截断 */
@@ -133,12 +141,31 @@ export async function loadSessionHistory(
 
   const blocks: HistoryBlock[] = [];
   let truncated = false;
+  // 后出现的覆盖先出现的：一个会话可能中途换过模型，展示"最近一次用过的"
+  let model: string | undefined;
+  /** 任务时间窗内的模型切换；任务本身没切换过时它就是空 */
+  let modelInWindow: string | undefined;
   const byToolCall = new Map<string, HistoryBlock>();
 
   await new Promise<void>((resolve) => {
     const reader = createJsonlReader({
       onRecord: (raw) => {
         const entry = raw as Record<string, unknown>;
+        // pi 把模型切换记在独立的 model_change 条目里（不含 message）。
+        // 必须在 message 过滤之前处理，否则永远读不到模型。
+        if (entry.type === "model_change") {
+          const provider = typeof entry.provider === "string" ? entry.provider : "";
+          const modelId = typeof entry.modelId === "string" ? entry.modelId : "";
+          if (modelId) {
+            const name = provider ? `${provider}/${modelId}` : modelId;
+            model = name;
+            // 只要任务时间窗内的那次切换（窗口外的属于上一轮会话的历史）
+            const ts = Date.parse(String(entry.timestamp ?? ""));
+            const inWindow = !opts.sinceMs || !Number.isFinite(ts) || ts >= opts.sinceMs - 2000;
+            if (inWindow) modelInWindow = name;
+          }
+          return;
+        }
         if (entry.type !== "message") return;
         // 按任务起始时间裁剪（留 2s 容差：任务记录时间与首条消息写入时间有抖动）
         if (opts.sinceMs && opts.sinceMs > 0) {
@@ -235,5 +262,9 @@ export async function loadSessionHistory(
     truncated = true;
     blocks.splice(0, blocks.length - MAX_BLOCKS);
   }
-  return truncated ? { blocks, truncated } : { blocks };
+  const result: HistoryResult = { blocks };
+  if (truncated) result.truncated = true;
+  const effective = modelInWindow ?? model;
+  if (effective) result.model = effective;
+  return result;
 }

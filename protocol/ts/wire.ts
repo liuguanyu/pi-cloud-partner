@@ -56,6 +56,7 @@ export const Up = {
   taskFailed: "task.failed",
   taskCancelled: "task.cancelled",
   taskTitleUpdated: "task.title_updated",
+  model: "task.model",
   /** history.get 的应答 */
   historyData: "history.data",
   /**
@@ -96,6 +97,8 @@ export interface BridgeHello {
   name: string;
   maxRunning: number;
   liveChildren: number;
+  /** 本机 pi 当前使用的模型（手机端展示用） */
+  model?: string;
 }
 
 export interface BridgeWelcome {
@@ -143,6 +146,8 @@ export interface TaskSummary {
   startedAt?: number;
   settledAt?: number;
   exitReason?: string;
+  /** 任务使用的模型（provider/model-id）；历史任务可能为空 */
+  model?: string;
 }
 
 /** history.get 载荷：云端从 tasks 表里取出 sessionId 一并下发 */
@@ -157,14 +162,16 @@ export interface HistoryGetPayload {
 export interface HistoryDataPayload {
   taskId: string;
   blocks: Array<{
-    kind: "text" | "thinking" | "user" | "tool";
     text?: string;
     toolCallId?: string;
     toolName?: string;
     argsText?: string;
     resultText?: string;
     isError?: boolean;
+    kind: "text" | "thinking" | "user" | "tool" | "image" | "blobImage" | "file";
   }>;
+  /** 会话文件里读到的模型，用于补齐老任务 */
+  model?: string;
   missing?: boolean;
   truncated?: boolean;
 }

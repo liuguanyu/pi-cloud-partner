@@ -32,6 +32,11 @@
         "prompt": { "type": "string" },
         "workspace": { "type": "string", "description": "绝对路径，必须在白名单内" },
         "isolation": { "type": "string", "enum": ["shared", "worktree"], "default": "shared" },
+        "model": {
+          "type": "string",
+          "description": "可选：本次任务使用的 provider/model-id；留空则沿用 bridge 配置的默认模型",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.:/-]+$"
+        },
         "images": {
           "type": "array",
           "description": "与 pi prompt 的 ImageContent 一致；大图应走 blob 而非内联",

@@ -24,6 +24,8 @@ export interface CloudClientOptions {
   deviceName: string;
   workspaces: string[];
   maxRunning: number;
+  /** 当前模型标识，上报给云端供手机端展示 */
+  model?: string;
   getLiveChildren: () => number;
   /** 每次（重）连时取一次候选目录，用于 hello 帧 */
   getDirs?: () => Array<{ path: string; name: string; depth: number; isGit: boolean }>;
@@ -168,6 +170,7 @@ export class CloudClient {
           name: this.#opts.deviceName,
           maxRunning: this.#opts.maxRunning,
           liveChildren: this.#opts.getLiveChildren(),
+          ...(this.#opts.model ? { model: this.#opts.model } : {}),
         };
         ws.send(JSON.stringify(envelope(Up.hello, { payload: hello })));
       });

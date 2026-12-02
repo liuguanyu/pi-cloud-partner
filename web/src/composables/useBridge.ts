@@ -18,6 +18,7 @@ export interface BridgeApi {
       prompt: string;
       workspace: string;
       isolation?: "shared" | "worktree";
+      model?: string;
       blobs?: Array<{ blobId: string; kind?: string; name?: string; mimeType?: string }>;
     }): Promise<string>;
     steerTask(taskId: string, text: string, mode?: "steer" | "follow_up"): Promise<void>;
@@ -27,6 +28,7 @@ export interface BridgeApi {
     revokePair(): Promise<void>;
     unpair(): Promise<void>;
     loadHistory(taskId: string): Promise<void>;
+    refreshModels(): Promise<void>;
     refreshWorkspaces(): Promise<void>;
     refresh(): Promise<void>;
   };
@@ -72,6 +74,7 @@ export function useBridge(): BridgeApi {
       revokePair: () => app.revokePair(),
       unpair: () => app.unpair(),
       loadHistory: (taskId) => app.loadHistory(taskId),
+      refreshModels: () => app.refreshModels(),
       refreshWorkspaces: () => app.refreshWorkspaces(),
       refresh: () => app.refresh(),
     },

@@ -605,6 +605,8 @@ func (s *Store) ListAudit(ctx context.Context, pairID model.ID, limit int) ([]mo
 // ── 任务摘要 ──────────────────────────────────────────────────
 
 // UpsertTask 是部分更新：空字符串 / NULL 不覆盖已有值。
+// 例外：status 命中活跃态（follow_up 重跑 / 重连快照）时强制清掉上一轮的
+// exit_reason 与 settled_at —— taskId 在续聊时不变，旧的结束标记必须失效。
 func (s *Store) UpsertTask(ctx context.Context, t model.Task) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO tasks (id, pair_id, workspace, workspace_mode, status, title, session_id,
@@ -616,11 +618,14 @@ func (s *Store) UpsertTask(ctx context.Context, t model.Task) error {
 		   status         = IF(VALUES(status) = '',         status,         VALUES(status)),
 		   title          = IF(VALUES(title) = '',          title,          VALUES(title)),
 		   session_id     = IF(VALUES(session_id) = '',     session_id,     VALUES(session_id)),
+		   model          = IF(VALUES(model) = '',          model,          VALUES(model)),
 		   started_at     = COALESCE(VALUES(started_at), started_at),
-		   settled_at     = COALESCE(VALUES(settled_at), settled_at),
-		   exit_reason    = IF(VALUES(exit_reason) = '',    exit_reason,    VALUES(exit_reason)),
+		   settled_at     = IF(VALUES(status) IN ('queued','starting','running','awaiting_approval'),
+		                        NULL, COALESCE(VALUES(settled_at), settled_at)),
+		   exit_reason    = IF(VALUES(status) IN ('queued','starting','running','awaiting_approval'),
+		                        '', IF(VALUES(exit_reason) = '', exit_reason, VALUES(exit_reason))),
 		   blob_count     = IF(VALUES(blob_count) = 0,      blob_count,     VALUES(blob_count))`,
-		t.ID[:], t.PairID[:], t.Workspace, modeOrShared(t.WorkspaceMode), t.Status, t.Title, t.SessionID,
+		t.ID[:], t.PairID[:], t.Workspace, modeOrShared(t.WorkspaceMode), t.Status, t.Title, t.SessionID, t.Model,
 		nullInt(t.StartedAt), nullInt(t.SettledAt), t.ExitReason, t.BlobCount)
 	return wrap(err)
 }
@@ -643,7 +648,7 @@ func (s *Store) TaskByID(ctx context.Context, id model.ID) (model.Task, error) {
 		`SELECT id, pair_id, workspace, workspace_mode, status, title, session_id,
 		        started_at, settled_at, exit_reason, blob_count
 		 FROM tasks WHERE id = ?`, id[:]).
-		Scan(&rawID, &rawPair, &t.Workspace, &mode, &t.Status, &t.Title, &t.SessionID,
+		Scan(&rawID, &rawPair, &t.Workspace, &mode, &t.Status, &t.Title, &t.SessionID, &t.Model,
 			&started, &settled, &t.ExitReason, &t.BlobCount)
 	if err != nil {
 		return model.Task{}, wrap(err)
@@ -675,7 +680,7 @@ func (s *Store) TasksByPair(ctx context.Context, pairID model.ID, limit int) ([]
 			mode             string
 			started, settled sql.NullInt64
 		)
-		if err := rows.Scan(&rawID, &rawPair, &t.Workspace, &mode, &t.Status, &t.Title, &t.SessionID,
+		if err := rows.Scan(&rawID, &rawPair, &t.Workspace, &mode, &t.Status, &t.Title, &t.SessionID, &t.Model,
 			&started, &settled, &t.ExitReason, &t.BlobCount); err != nil {
 			return nil, wrap(err)
 		}
@@ -716,7 +721,7 @@ func (s *Store) TasksByDevice(ctx context.Context, deviceID model.ID, limit int)
 			mode             string
 			started, settled sql.NullInt64
 		)
-		if err := rows.Scan(&rawID, &rawPair, &t.Workspace, &mode, &t.Status, &t.Title, &t.SessionID,
+		if err := rows.Scan(&rawID, &rawPair, &t.Workspace, &mode, &t.Status, &t.Title, &t.SessionID, &t.Model,
 			&started, &settled, &t.ExitReason, &t.BlobCount); err != nil {
 			return nil, wrap(err)
 		}

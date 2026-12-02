@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -13,10 +14,15 @@ import (
 	"github.com/leon82/pcp/cloud/internal/store"
 )
 
+// modelSpecRE 限制手机端指定的模型只能是 provider/model-id 形式。
+// model 会作为 pi 的 --model 参数落在 PC 上，绝不能接受任意字符串（注入面）。
+var modelSpecRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.:/-]+$`)
+
 type taskStartBody struct {
 	Prompt    string            `json:"prompt"`
 	Workspace string            `json:"workspace"`
 	Isolation string            `json:"isolation"` // shared | worktree
+	Model     string            `json:"model"`     // 可选：provider/model-id；空 = bridge 默认
 	Images    []json.RawMessage `json:"images"`
 	// Blobs 是手机上传附件的引用（{blobId,kind,name,mimeType}）。
 	// 云端不理解内容，原样转发给 bridge —— 它要用设备凭据下载并落地。
@@ -70,6 +76,10 @@ func (s *Server) handleTaskStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_request", "isolation 只能是 shared 或 worktree")
 		return
 	}
+	if body.Model != "" && !modelSpecRE.MatchString(body.Model) {
+		writeErr(w, http.StatusBadRequest, "bad_request", "model 需为 provider/model-id 格式")
+		return
+	}
 
 	bridge, ok := s.cfg.Hub.Bridge(pair.DeviceID)
 	if !ok {
@@ -103,6 +113,9 @@ func (s *Server) handleTaskStart(w http.ResponseWriter, r *http.Request) {
 		"prompt":    body.Prompt,
 		"workspace": body.Workspace,
 		"isolation": isolation,
+	}
+	if body.Model != "" {
+		payload["model"] = body.Model
 	}
 	if len(body.Images) > 0 {
 		payload["images"] = body.Images
@@ -321,6 +334,9 @@ func (s *Server) handleTaskList(w http.ResponseWriter, r *http.Request) {
 		if t.ExitReason != "" {
 			view["exitReason"] = t.ExitReason
 		}
+		if t.Model != "" {
+			view["model"] = t.Model
+		}
 		out = append(out, view)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
@@ -340,10 +356,11 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"online":     true,
-		"workspaces": bridge.Workspaces(),
-		"dirs":       bridge.Dirs(),
-		"capacity":   bridge.Capacity(),
+		"online":       true,
+		"workspaces":   bridge.Workspaces(),
+		"dirs":         bridge.Dirs(),
+		"capacity":     bridge.Capacity(),
+		"defaultModel": bridge.DefaultModel(),
 	})
 }
 

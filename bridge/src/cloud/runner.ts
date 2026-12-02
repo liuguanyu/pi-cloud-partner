@@ -2,8 +2,9 @@
  * 任务执行器：把云下发的 task 变成真实的 pi 子进程执行。
  *
  * 并发模型（protocol/tasks.md §2）：
- *   - 一个 workspace 一个 pi 子进程，**同一 workspace 内串行**
+ *   - 一个 workspace + model 组合一个 pi 子进程，**同一 workspace 内串行**
  *   - 不同 workspace 可并行，受 maxRunning 限制
+ *   - 切换模型不会改动正在跑的进程：下一次任务用新 key 另起一个子进程
  *   - 空闲 child 到点回收（每个约 184MB RSS）
  *
  * 关键实现约束（都来自实测，别改回去）：
@@ -60,6 +61,8 @@ export interface TaskRequest {
   workspace: string;
   prompt: string;
   isolation: string;
+  /** 本次任务指定的 provider/model-id；空 = bridge 配置默认模型 */
+  model?: string;
   images?: unknown[];
 }
 
@@ -82,6 +85,7 @@ interface HeldTask {
 
 interface RunningTask {
   req: TaskRequest;
+  reportedModel?: string;
   workspace: string;
   child: Child;
   epoch: number;
@@ -94,6 +98,8 @@ interface RunningTask {
 interface Child {
   id: string;
   workspace: string;
+  /** 启动时实际使用的模型（undefined = bridge 配置默认） */
+  model?: string;
   client: PiClient;
   task: RunningTask | null;
   lastUsedAt: number;
@@ -109,8 +115,8 @@ export class Runner {
   #running = new Map<string, RunningTask>();
   #children = new Map<string, Child>();
   #childSeq = 0;
-  /** 已结束任务的会话上下文：follow_up 重建子进程时要靠 workspace + sessionId */
-  #finishedTasks = new Map<string, { sessionId: string; workspace: string; pairId: string }>();
+  /** 已结束任务的会话上下文：follow_up 重建子进程时要靠 workspace + sessionId + model */
+  #finishedTasks = new Map<string, { sessionId: string; workspace: string; pairId: string; model?: string }>();
   #focusedTaskId: string | null = null;
   /** requestId → 发起它的 child 与**请求详情**（对账时要重发给手机） */
   #uiOwner = new Map<string, { child: Child; request: UiRequest }>();
@@ -126,6 +132,15 @@ export class Runner {
   constructor(opts: RunnerOptions) {
     this.#opts = opts;
     this.#recycler = setInterval(() => void this.#recycleIdle(), 30_000);
+  }
+
+  /**
+   * child 的复用键 = workspace + model。
+   * 同一目录切模型必须另起进程：pi 的模型在启动时由 --model 固定，
+   * 直接对活跃进程 set_model 会污染别的任务，也无法保留原来的会话语义。
+   */
+  #childKey(workspace: string, model?: string): string {
+    return `${workspace}\u0000${model ?? ""}`;
   }
 
   // ── 对外接口 ────────────────────────────────────────────────
@@ -171,7 +186,7 @@ export class Runner {
   async followUp(
     taskId: string,
     text: string,
-    fallback?: { workspace?: string; sessionId?: string; pairId?: string },
+    fallback?: { workspace?: string; sessionId?: string; pairId?: string; model?: string },
   ): Promise<void> {
     // 优先用内存记录；daemon 重启后内存为空，退回云端下发的 workspace/sessionId
     // （tasks 表里有，随 task.input 一起到达）。两者都没有才算真的不知道。
@@ -186,7 +201,10 @@ export class Runner {
         : undefined);
     if (!ctx) throw new Error("unknown_task");
 
-    let child = this.#children.get(ctx.workspace);
+    // 续聊沿用原任务模型：不能因为手机端后来选了别的模型就把旧会话切走。
+    const model = ctx.model;
+    const key = this.#childKey(ctx.workspace, model);
+    let child = this.#children.get(key);
     if (child) {
       if (child.task) {
         // 同 workspace 还有别的任务在跑：排队而不是抢
@@ -195,17 +213,17 @@ export class Runner {
       if (child.sessionId !== ctx.sessionId) {
         // 该 workspace 的子进程已续到别的会话（比如它之后跑了新任务开了新 session）：
         // 不能直接往它身上发。停掉它，按 sessionId 重建。
-        this.#children.delete(ctx.workspace);
+        this.#children.delete(key);
         await child.client.stop().catch(() => {});
         child = undefined;
       }
     }
     if (!child) {
-      child = await this.#ensureChild(ctx.workspace, ctx.sessionId);
+      child = await this.#ensureChild(ctx.workspace, ctx.sessionId, model);
     }
 
     const task: RunningTask = {
-      req: { taskId, pairId: ctx.pairId, workspace: ctx.workspace, prompt: text, isolation: "shared" },
+      req: { taskId, pairId: ctx.pairId, workspace: ctx.workspace, prompt: text, isolation: "shared", model },
       workspace: ctx.workspace,
       child,
       epoch: 1,
@@ -228,6 +246,11 @@ export class Runner {
         // 用 prompt 而不是 follow_up RPC：恢复/复用来的子进程处于空闲，
         // follow_up RPC 只会把消息排队（disposition:queued）不触发 turn，
         // prompt 才能开新 run（实测事件流完整、agent_settled 正常发）。
+        const state = await child.client.getState();
+        task.reportedModel = formatModel(state.model);
+        if (task.reportedModel) {
+          this.#emit(task, Up.taskStarted, { ...this.#taskPayload(task), sessionId: ctx.sessionId });
+        }
         await child.client.prompt(text);
       } catch (error) {
         this.#opts.log("follow_up 投递失败", { taskId, error: String(error) });
@@ -296,10 +319,15 @@ export class Runner {
       const artifacts = artifactsToBlocks(loadArtifacts(this.#opts.bridgeBaseDir, req.taskId));
       if (artifacts.length > 0) blocks.push(...artifacts);
     }
+    // 老任务的库记录里没有模型：从会话文件读到的值顺手回填，手机端立刻能显示
+    if (result.model) {
+      void this.#backfillModel(req.taskId, result.model);
+    }
     this.#opts.log("历史读取", {
       taskId: req.taskId,
       blocks: blocks.length,
       missing: Boolean(result.missing),
+      model: result.model,
     });
     this.#opts.onUp(
       envelope(Up.historyData, {
@@ -308,6 +336,7 @@ export class Runner {
         payload: {
           taskId: req.taskId,
           blocks,
+          ...(result.model ? { model: result.model } : {}),
           ...(result.missing ? { missing: true } : {}),
           ...(result.truncated ? { truncated: true } : {}),
         },
@@ -345,6 +374,26 @@ export class Runner {
     return out;
   }
 
+  /**
+   * 把从会话文件读到的模型回报给云端（仅当库里还没有值）。
+   *
+   * 有意放在 bridge 侧：只有它能读会话 JSONL；云端拿到后走同一条
+   * task.started 通道落库，手机端无需为此新增接口。
+   */
+  async #backfillModel(taskId: string, model: string): Promise<void> {
+    const ctx = this.#finishedTasks.get(taskId);
+    if (ctx && !ctx.model) {
+      ctx.model = model;
+    }
+    this.#up(
+      envelope(Up.model, {
+        pairId: this.#pairIdFor(taskId),
+        taskId,
+        payload: { taskId, model },
+      }),
+    );
+  }
+
   /** 历史请求可能针对已结束的任务，此时从「最近见过的任务」里找回 pairId。 */
   #pairIdFor(taskId: string): string | undefined {
     const running = this.#running.get(taskId);
@@ -355,6 +404,11 @@ export class Runner {
   /** 处理控制面命令（/resume /new /fork …）。 */
   async control(name: string, args: string[], raw: string): Promise<ControlResult> {
     const child = this.#anyChild();
+    // 查询模型列表不需要真实会话：还没发过任务时也要让手机端能选模型。
+    // 临时起一个 pi 进程问完就停，不进 #children（不占 capacity、不干扰任务）。
+    if (!child && name === "/model" && args.length === 0) {
+      return this.#modelsFromTempChild();
+    }
     if (!child) return { ok: false, text: "当前没有可用的 pi 子进程（先发一个任务）" };
     return execControl(
       {
@@ -365,6 +419,33 @@ export class Runner {
       },
       { name, args, rawArgs: raw },
     );
+  }
+
+  /** 手机端还没发过任务时，临时起 pi 进程查询可用模型；不进 #children。 */
+  async #modelsFromTempChild(): Promise<ControlResult> {
+    const workspace = this.#opts.workspaces.find((w) => statSync(w, { throwIfNoEntry: false })?.isDirectory());
+    if (!workspace) return { ok: false, text: "白名单下没有可用目录，无法查询模型列表" };
+
+    const args: string[] = [];
+    if (this.#opts.model) args.push("--model", this.#opts.model);
+    // 与常驻 child 一样显式给信任决定，避免 RPC 模式下静默等待/跳过资源
+    args.push(this.#opts.projectTrust === "approve" ? "--approve" : "--no-approve");
+    const client = new PiClient({
+      cwd: workspace,
+      args,
+      onStderr: (chunk) => this.#opts.log("模型查询 stderr", { chunk: chunk.trim().slice(0, 200) }),
+    });
+    try {
+      await client.start();
+      return await execControl(
+        { client, cwd: workspace, sessionDir: this.#opts.sessionDir },
+        { name: "/model", args: [], rawArgs: "" },
+      );
+    } catch (error) {
+      return { ok: false, text: `查询模型失败：${String(error)}` };
+    } finally {
+      await client.stop().catch(() => {});
+    }
   }
 
   /**
@@ -544,7 +625,7 @@ export class Runner {
     const workspace = this.#resolveWorkspace(req.workspace);
     let child: Child;
     try {
-      child = await this.#ensureChild(workspace);
+      child = await this.#ensureChild(workspace, undefined, req.model);
     } catch (error) {
       this.#opts.log("子进程启动失败", { taskId: req.taskId, error: String(error) });
       this.#up(
@@ -581,6 +662,7 @@ export class Runner {
 
     try {
       const state = await child.client.getState();
+      task.reportedModel = formatModel(state.model);
       // 把 sessionId 报给云端：历史回看要靠它定位磁盘上的 JSONL，
       // 且必须落库——否则 daemon 重启后就没法回看旧任务了。
       const sessionId = typeof state.sessionId === "string" ? state.sessionId : "";
@@ -590,8 +672,11 @@ export class Runner {
           sessionId,
           workspace: task.workspace,
           pairId: task.req.pairId,
+          model: req.model,
         });
-        this.#emit(task, Up.taskStarted, { ...this.#taskPayload(task), sessionId });
+      }
+      if (sessionId || task.reportedModel) {
+        this.#emit(task, Up.taskStarted, { ...this.#taskPayload(task), sessionId: sessionId || undefined });
       }
       const streaming = Boolean(state.isStreaming);
       const accepted = await child.client.prompt(
@@ -651,11 +736,12 @@ export class Runner {
 
   // ── 子进程管理 ──────────────────────────────────────────────
 
-  async #ensureChild(workspace: string, sessionId?: string): Promise<Child> {
+  async #ensureChild(workspace: string, sessionId?: string, model?: string): Promise<Child> {
     if (!statSync(workspace, { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error(`工作目录不存在或不是目录：${workspace}`);
     }
-    const existing = this.#children.get(workspace);
+    const key = this.#childKey(workspace, model);
+    const existing = this.#children.get(key);
     if (existing) return existing;
 
     if (this.#children.size >= this.#opts.maxLiveChildren) {
@@ -663,7 +749,9 @@ export class Runner {
     }
 
     const args: string[] = [];
-    if (this.#opts.model) args.push("--model", this.#opts.model);
+    // 手机端按任务指定的模型优先；未指定沿用 bridge 配置。
+    const effectiveModel = model || this.#opts.model;
+    if (effectiveModel) args.push("--model", effectiveModel);
     // 恢复旧会话（follow_up 重建子进程时）：--session-id 让 pi 从磁盘 session 文件
     // 完整加载上下文（实测 messageCount 与历史一致）
     if (sessionId) args.push("--session-id", sessionId);
@@ -685,13 +773,14 @@ export class Runner {
     const child: Child = {
       id: `c${++this.#childSeq}`,
       workspace,
+      model,
       client,
       task: null,
       lastUsedAt: Date.now(),
     };
-    this.#children.set(workspace, child);
+    this.#children.set(key, child);
     this.#wireChild(child);
-    this.#opts.log("child 就绪", { childId: child.id, workspace, trust: this.#opts.projectTrust });
+    this.#opts.log("child 就绪", { childId: child.id, workspace, model: effectiveModel ?? "(pi 默认)", trust: this.#opts.projectTrust });
     return child;
   }
 
@@ -789,6 +878,21 @@ export class Runner {
     const result = await uploader.uploadLocalFile(details.path, mimeType, pairId, name);
     if (!result) {
       this.#opts.log("pcp_send 上传失败", { taskId: task.req.taskId, path: details.path });
+      // 必须让手机上看到失败：否则 agent 回复「已发送」，用户却在手机上等一个
+      // 永远不会到的文件（8:57 的 500 就是这样被静默吞掉的）。
+      this.#up(
+        envelope(Up.piEvent, {
+          pairId,
+          taskId: task.req.taskId,
+          epoch: task.epoch,
+          payload: {
+            type: "pcp_artifact_error",
+            name,
+            reason: "upload_failed",
+            message: "文件发送失败（云端上传未成功），可让 agent 重试",
+          },
+        }),
+      );
       return;
     }
     // 推给手机：复用 piEvent 透传，负载是一个合成的 pcp_artifact 记录
@@ -912,7 +1016,7 @@ export class Runner {
     }
     if (child.task) throw new Error("当前任务运行中，不能切换 workspace");
 
-    this.#children.delete(child.workspace);
+    this.#children.delete(this.#childKey(child.workspace, child.model));
     await child.client.stop();
     const replacement = await this.#ensureChild(this.#resolveWorkspace(newCwd));
     return replacement.client;
@@ -924,8 +1028,8 @@ export class Runner {
       .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
     const victim = idle[0];
     if (!victim) return;
-    this.#children.delete(victim.workspace);
-    this.#opts.log("回收空闲 child", { childId: victim.id, workspace: victim.workspace });
+    this.#children.delete(this.#childKey(victim.workspace, victim.model));
+    this.#opts.log("回收空闲 child", { childId: victim.id, workspace: victim.workspace, model: victim.model ?? "default" });
     await victim.client.stop().catch(() => {});
   }
 
@@ -935,7 +1039,7 @@ export class Runner {
     for (const child of [...this.#children.values()]) {
       if (child.task !== null) continue;
       if (now - child.lastUsedAt < this.#opts.idleRecycleMs) continue;
-      this.#children.delete(child.workspace);
+      this.#children.delete(this.#childKey(child.workspace, child.model));
       this.#opts.log("空闲回收", { childId: child.id, workspace: child.workspace });
       await child.client.stop().catch(() => {});
     }
@@ -968,6 +1072,7 @@ export class Runner {
       workspace: task.workspace,
       isolation: task.req.isolation,
       childId: task.child.id,
+      ...(task.reportedModel ? { model: task.reportedModel } : {}),
       epoch: task.epoch,
       title: basename(task.workspace),
       startedAt: Date.now(),
@@ -1014,6 +1119,13 @@ export function canonical(path: string): string {
 
 
 // ── 工具函数 ─────────────────────────────────────────────────
+
+function formatModel(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { id, provider } = value as { id?: unknown; provider?: unknown };
+  if (typeof id !== "string" || !id) return undefined;
+  return typeof provider === "string" && provider ? `${provider}/${id}` : id;
+}
 
 const MIME_BY_EXT: Record<string, string> = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",

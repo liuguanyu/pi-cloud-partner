@@ -26,6 +26,7 @@
         "worktreePath": { "type": "string", "description": "workspaceMode=worktree 时的实际执行目录" },
         "branch": { "type": "string", "description": "worktree 模式下创建的分支名，如 pi/t_01a1cd9a" },
         "status": { "$ref": "#/definitions/TaskStatus" },
+        "model": { "type": "string", "description": "pi 报告的任务模型，通常为 provider/model-id" },
         "childId": { "type": "string", "description": "承载执行的 pi 子进程标识" },
         "epoch": { "type": "integer", "minimum": 0 },
         "title": {

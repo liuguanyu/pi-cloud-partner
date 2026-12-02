@@ -380,6 +380,10 @@ func (s *Store) UpsertTask(_ context.Context, t model.Task) error {
 		if t.SessionID == "" {
 			t.SessionID = old.SessionID
 		}
+		// model 同样是部分更新：只有本次带了值才覆盖（老任务补全时靠这条）
+		if t.Model == "" {
+			t.Model = old.Model
+		}
 		if t.StartedAt == nil {
 			t.StartedAt = old.StartedAt
 		}
@@ -393,8 +397,23 @@ func (s *Store) UpsertTask(_ context.Context, t model.Task) error {
 			t.BlobCount = old.BlobCount
 		}
 	}
+	// 和 mysql 实现一致：活跃态写入必须清掉上一轮的结束标记。
+	// 放在合并之后，确保覆盖掉 old.ExitReason / old.SettledAt。
+	if isActiveTaskStatus(t.Status) {
+		t.ExitReason = ""
+		t.SettledAt = nil
+	}
 	s.tasks[t.ID] = t
 	return nil
+}
+
+func isActiveTaskStatus(status string) bool {
+	switch status {
+	case "queued", "starting", "running", "awaiting_approval":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Store) TaskByID(_ context.Context, id model.ID) (model.Task, error) {

@@ -136,7 +136,8 @@ function emptyHint(task: TaskView): string {
 }
 
 function send(): void {
-  if (!canSend.value) return;
+  // Enter 键绕过按钮的 disabled，这里必须自己拦住重复发送
+  if (props.busy || !canSend.value) return;
   // 还在跑 → steer（插话）；已结束 → follow_up（续接会话）
   emit("steer", draft.value.trim(), terminal.value ? "follow_up" : "steer");
   draft.value = "";
@@ -155,6 +156,7 @@ function send(): void {
             <span v-if="props.task.workspace" class="mono">{{ props.task.workspace }}</span>
             <span v-if="props.task.isolation === 'worktree'" class="pill">worktree</span>
           </div>
+          <p v-if="props.task.model" class="task-model muted">模型 <code>{{ props.task.model }}</code></p>
         </div>
 
         <template v-for="(block, index) in props.task.blocks" :key="index">
@@ -163,6 +165,7 @@ function send(): void {
             v-else-if="block.kind === 'text' || block.kind === 'user' || block.kind === 'thinking'"
             :kind="block.kind"
             :text="block.text"
+            :optimistic="block.kind === 'user' ? block.optimistic : undefined"
           />
           <ImageBlock
             v-else-if="block.kind === 'image'"
@@ -195,7 +198,7 @@ function send(): void {
           <span class="recreate-sub">目录若已改名或删除，请在列表里重新选择</span>
         </button>
 
-        <div v-if="props.task.exitReason" class="exit muted">
+        <div v-if="props.task.exitReason && terminal" class="exit muted">
           结束原因：{{ props.task.exitReason }}
         </div>
       </template>
@@ -256,6 +259,7 @@ function send(): void {
 }
 
 .headline h2 { font-size: 16px; margin: 0 0 6px; }
+.task-model { margin: 0 0 10px; font-size: 12px; overflow-wrap: anywhere; }
 .headline .sub { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 10px; flex-wrap: wrap; }
 
 .center { text-align: center; color: var(--fg-dim); font-size: 13px; padding: 24px 0; }

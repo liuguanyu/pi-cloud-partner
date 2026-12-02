@@ -161,6 +161,7 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 
 	bridge := s.cfg.Hub.RegisterBridge(dev.ID, hello.Name, hello.Workspaces)
 	bridge.SetDirs(hello.Dirs)
+	bridge.SetDefaultModel(hello.Model)
 	defer s.cfg.Hub.UnregisterBridge(bridge)
 	s.cfg.Log.Info("bridge online", "device", dev.ID.String(), "name", hello.Name, "workspaces", len(hello.Workspaces))
 
@@ -455,6 +456,17 @@ func (s *Server) trackTask(ctx context.Context, pairID model.ID, env protocol.En
 		status = "cancelled"
 	case protocol.TypeTaskEnqueued:
 		status = "queued"
+	case protocol.TypeTaskModel:
+		// 只更新模型，不动状态（补齐历史任务时不能把它"复活"成 running）
+		var m struct {
+			Model string `json:"model"`
+		}
+		if env.Decode(&m) == nil && m.Model != "" {
+			if id, err := protocol.ParseRef(env.TaskID, "t"); err == nil {
+				_ = s.cfg.Store.UpsertTask(ctx, model.Task{ID: id, PairID: pairID, Model: m.Model})
+			}
+		}
+		return
 	case protocol.TypeTaskTitleUpd:
 		var payload struct {
 			Title  string `json:"title"`
@@ -470,12 +482,14 @@ func (s *Server) trackTask(ctx context.Context, pairID model.ID, env protocol.En
 	var payload struct {
 		ExitReason string `json:"exitReason"`
 		SessionID  string `json:"sessionId"`
+		Model      string `json:"model"`
 	}
 	if len(env.Payload) > 0 {
 		_ = env.Decode(&payload)
 	}
 	exitReason = payload.ExitReason
 	sessionID := payload.SessionID
+	modelName := payload.Model
 
 	task := model.Task{
 		ID:         taskID,
@@ -484,6 +498,7 @@ func (s *Server) trackTask(ctx context.Context, pairID model.ID, env protocol.En
 		ExitReason: exitReason,
 		Title:      title,
 		SessionID:  sessionID,
+		Model:      modelName,
 	}
 	if status == "running" {
 		task.StartedAt = &now

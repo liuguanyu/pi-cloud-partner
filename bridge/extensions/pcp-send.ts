@@ -49,6 +49,17 @@ export default function pcpSendExtension(pi: any): void {
       "把本机的一个文件（截图、生成的图片、日志、diff 等）发送给用户手机。" +
       "当用户要求「发给我」「发到手机」「把截图发我」，或你生成了用户需要查看的文件时，" +
       "调用此工具。path 用绝对路径。",
+    // pi 的 system prompt 只列有 promptSnippet 的工具；不给这两项，模型只会看到
+    // 「Additional tools may be available.」，遇到「发给我」就会答「我无法推到聊天窗口」。
+    // 这两行让 pcp_send 进入 <tools> 段和 Guidelines，是它能被用起来的关键。
+    promptSnippet:
+      "Send a local file (screenshot, generated image, log, diff) to the user's phone. " +
+      "Use when the user says send it to me / to my phone / 发给我 / 发到手机 / 把截图发我, " +
+      "or when you produced a file the user should view. Pass an absolute path.",
+    promptGuidelines: [
+      "When the user asks to send/show a file or screenshot on their phone, call pcp_send with the absolute path instead of pasting base64 or just listing the path. A screenshot the user should see must be sent with pcp_send, not embedded in your reply.",
+      "Never paste base64 image data into a reply for the user to view — call pcp_send on the file instead.",
+    ],
     parameters: Type.Object({
       path: Type.String({ description: "要发送的文件的绝对路径" }),
       note: Type.Optional(Type.String({ description: "给用户的说明" })),

@@ -267,9 +267,10 @@ func TestBridgeRelayAndSSE(t *testing.T) {
 	}
 	defer conn.CloseNow()
 
+	const defaultModel = "example/default-model"
 	hello, _ := protocol.New(protocol.TypeBridgeHello, time.Now().UnixMilli()).
 		WithPayload(protocol.BridgeHello{DeviceID: e.deviceID.String(), Version: protocol.Version,
-			Name: "dev-1", Workspaces: []string{"/work/a"}})
+			Name: "dev-1", Workspaces: []string{"/work/a"}, Model: defaultModel})
 	raw, _ := protocol.Marshal(hello)
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
 		t.Fatalf("发送 hello 失败: %v", err)
@@ -303,6 +304,14 @@ func TestBridgeRelayAndSSE(t *testing.T) {
 	}
 	e.do("POST", "/api/session", "Bearer "+claim.RefreshToken, map[string]any{"pairId": claim.PairID}, &session)
 
+	var workspaces struct {
+		DefaultModel string `json:"defaultModel"`
+	}
+	resp := e.do("GET", "/api/workspaces?pairId="+claim.PairID, "Bearer "+session.PairToken, nil, &workspaces)
+	if resp.StatusCode != http.StatusOK || workspaces.DefaultModel != defaultModel {
+		t.Fatalf("手机端应收到默认模型 %q，实际 HTTP %d、模型 %q", defaultModel, resp.StatusCode, workspaces.DefaultModel)
+	}
+
 	sseReq, _ := http.NewRequest("GET", e.srv.URL+"/sse?pairId="+claim.PairID, nil)
 	sseReq.Header.Set("Authorization", "Bearer "+session.PairToken)
 	sseResp, err := http.DefaultClient.Do(sseReq)
@@ -317,12 +326,19 @@ func TestBridgeRelayAndSSE(t *testing.T) {
 		t.Fatal("SSE 必须带 X-Accel-Buffering: no，否则 nginx 会攒事件")
 	}
 
-	// 手机发任务 → bridge 收到 task.start
+	// 非法 model 必须在云端拦住：它会成为 PC 上 pi 的 --model 参数
+	badResp := e.do("POST", "/api/task/start?pairId="+claim.PairID, "Bearer "+session.PairToken,
+		map[string]any{"prompt": "hello", "workspace": "/work/a", "model": "evil;(rm -rf /)"}, nil)
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("非法 model 应 400，实际 %d", badResp.StatusCode)
+	}
+
+	// 手机发任务 → bridge 收到 task.start（带指定模型）
 	var startResp struct {
 		TaskID string `json:"taskId"`
 	}
 	e.do("POST", "/api/task/start?pairId="+claim.PairID, "Bearer "+session.PairToken,
-		map[string]any{"prompt": "hello", "workspace": "/work/a"}, &startResp)
+		map[string]any{"prompt": "hello", "workspace": "/work/a", "model": "anthropic/claude-sonnet-4-5"}, &startResp)
 	if startResp.TaskID == "" {
 		t.Fatal("task.start 应返回 taskId")
 	}
@@ -335,6 +351,12 @@ func TestBridgeRelayAndSSE(t *testing.T) {
 	_ = json.Unmarshal(downData, &down)
 	if down.Type != protocol.TypeTaskStart || down.TaskID != startResp.TaskID {
 		t.Fatalf("下行帧错误: type=%s taskId=%s", down.Type, down.TaskID)
+	}
+	var startPayload struct {
+		Model string `json:"model"`
+	}
+	if err := down.Decode(&startPayload); err != nil || startPayload.Model != "anthropic/claude-sonnet-4-5" {
+		t.Fatalf("task.start 未透传 model: payload=%s err=%v", string(down.Payload), err)
 	}
 
 	// bridge 回一个 pi.event → 手机 SSE 应收到

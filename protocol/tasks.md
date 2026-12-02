@@ -43,6 +43,8 @@ pair
 
 **同 workspace（shared）永远串行**，即使有空闲额度。理由：冲突源于共享工作目录，加锁不如不并发。
 
+手机端可在 `task.start` 里指定 `model`（`provider/model-id`），此时 child 的复用键为 **workspace + model**：同目录换模型会另起一个子进程，不会改动正在跑的进程；留空则沿用 bridge 配置的默认模型。续聊（follow_up）沿用原任务模型。模型列表通过 `control.exec /model` 查询（无参数 = 查询），没有 child 时 bridge 临时起一个 pi 进程应答。
+
 ### 2.1 跨目录 `switch_session` 是一个陷阱（实测）
 
 ```
@@ -139,7 +141,7 @@ queued ─┬─→ starting ─→ running ─┬─→ settled
 
 | 我们的动作 | pi RPC |
 |---|---|
-| `task.start` | 分配 child → `switch_session`/`new_session` → `prompt` |
+| `task.start` | 按 workspace + 可选 model 分配 child → `switch_session`/`new_session` → `prompt` |
 | `task.input mode=steer` | `steer` |
 | `task.input mode=follow_up` | `follow_up` |
 | `task.cancel` | `abort` + 清理队列 |
