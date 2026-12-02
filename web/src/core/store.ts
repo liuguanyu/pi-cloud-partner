@@ -8,6 +8,7 @@
  *   `text_delta` 每秒可能几十条。若每条都触发框架更新，手机会掉帧。
  *   这里把增量写入内部可变结构，最多 33ms 推送一次快照。
  */
+import { formatToolArgs, formatToolResult } from "./toolformat.ts";
 import {
   Down,
   PairEvents,
@@ -500,7 +501,7 @@ export class TaskStore {
             kind: "tool",
             toolCallId,
             toolName,
-            argsText: truncate(stringify(args), 240),
+            argsText: formatToolArgs(toolName, args),
             done: false,
           });
         }
@@ -522,7 +523,7 @@ export class TaskStore {
         if (block.kind === "tool") {
           block.done = true;
           block.isError = Boolean(rec.isError);
-          block.resultText = truncate(stringify(rec.result), 400);
+          block.resultText = formatToolResult(rec.result, Boolean(rec.isError));
           if (typeof rec.durationMs === "number") block.durationMs = rec.durationMs;
         }
         break;
@@ -847,7 +848,7 @@ function blocksFromContent(content: unknown): Block[] {
         toolName: block.name ?? "tool",
         // pi 的 toolCall 块字段是 arguments（JSON 字符串），不是 input；
         // 只读 input 会得到 undefined（实测）
-        argsText: truncate(stringify(toolArgs(block)), 240),
+        argsText: formatToolArgs(block.name ?? "tool", toolArgs(block)),
         done: false,
       });
     }

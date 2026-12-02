@@ -23,12 +23,25 @@ const state = computed(() => {
   if (props.block.isError) return "失败";
   return props.block.durationMs !== undefined ? `${props.block.durationMs}ms` : "完成";
 });
+/**
+ * 摘要行里的一行预览：折叠时也能看出这个工具到底在干什么。
+ *
+ * 之前折叠态只有「bash 运行中」，几行卡片长得一模一样（实测反馈让人看不出
+ * 在跑什么）。取参数第一行即可，bash 就是命令本身。
+ */
+const preview = computed(() => {
+  const first = (props.block.argsText ?? "").split("\n").find((line) => line.trim().length > 0);
+  if (!first) return "";
+  const trimmed = first.trim();
+  return trimmed.length > 90 ? `${trimmed.slice(0, 90)}…` : trimmed;
+});
 </script>
 
 <template>
   <details class="tool" :data-error="props.block.isError ? 'true' : 'false'">
     <summary>
       <span class="name mono">{{ label }}</span>
+      <span v-if="preview" class="preview mono">{{ preview }}</span>
       <span class="state">{{ state }}</span>
     </summary>
     <div class="section">
@@ -62,8 +75,19 @@ summary {
   list-style: none;
 }
 summary::marker { content: ""; }
-.name { color: var(--accent); }
-.state { margin-left: auto; color: var(--fg-dim); font-size: 12px; }
+.name { color: var(--accent); flex: 0 0 auto; }
+/* 折叠时显示参数预览，展开后让位给完整内容 */
+.preview {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+details[open] .preview { display: none; }
+.state { margin-left: auto; color: var(--fg-dim); font-size: 12px; flex: 0 0 auto; }
 .tool[data-error="true"] .state { color: var(--err); }
 
 .section { padding: 0 12px 10px; }

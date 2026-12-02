@@ -13,6 +13,7 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createJsonlReader } from "../pi/framing.ts";
 import { defaultSessionDir } from "../sessions/index.ts";
+import { formatToolArgs, formatToolResult } from "./toolformat.ts";
 
 export interface HistoryBlock {
   kind: "text" | "thinking" | "user" | "tool" | "image" | "blobImage";
@@ -216,7 +217,9 @@ export async function loadSessionHistory(
                 toolCallId: block.id,
                 toolName: block.name ?? "tool",
                 // pi 的 toolCall 块参数在 arguments（JSON 字符串）里，不是 input
-                argsText: truncate(stringify(toolArgsOf(rawBlock)), 240),
+                // 格式化规则与实时流共用（web/src/core/toolformat.ts 的镜像），
+                // 否则刷新前后同一次调用会长得不一样
+                argsText: formatToolArgs(String(block.name ?? "tool"), toolArgsOf(rawBlock)),
               };
               blocks.push(toolBlock);
               byToolCall.set(block.id, toolBlock);
@@ -228,7 +231,11 @@ export async function loadSessionHistory(
         if (role === "toolResult") {
           const id = String(message.toolCallId ?? "");
           const target = byToolCall.get(id);
-          const resultText = truncate(stringify(textOf(message.content)), 400);
+          // 历史里 toolResult 的 content 是块数组：交给统一格式化，避免裸 JSON
+          const resultText = formatToolResult(
+            { content: message.content },
+            Boolean(message.isError),
+          );
           if (target) {
             target.resultText = resultText;
             target.isError = Boolean(message.isError);
