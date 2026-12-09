@@ -34,6 +34,10 @@ const props = defineProps<{
   error?: string;
   /** 从失败任务点「重新创建」带过来的目录：打开面板并预填 */
   prefillWorkspace?: string;
+  /** 嵌在侧滑抽屉里：去掉外层居中容器与底部留白，改用抽屉自己的滚动 */
+  embedded?: boolean;
+  /** 每次自增表示「请打开输入面板」（landing 的新建按钮触发） */
+  openComposerKey?: number;
 }>();
 
 interface BlobRef {
@@ -59,6 +63,12 @@ const showComposer = ref(false);
 watch(showComposer, (open) => {
   if (open && props.models.length === 0) emit("refreshModels");
 });
+watch(
+  () => props.openComposerKey,
+  (key) => {
+    if (key) showComposer.value = true;
+  },
+);
 const manualMode = ref(false);
 /** 已上传成功的附件 */
 const attachments = ref<Array<BlobRef & { name?: string }>>([]);
@@ -248,7 +258,7 @@ function statusLabel(status: string): string {
 </script>
 
 <template>
-  <main class="wrap">
+  <main :class="props.embedded ? 'embedded' : 'wrap'">
     <div class="meta">
       <span class="dot" :data-on="props.bridgeOnline ? 'true' : 'false'" />
       <span class="muted">
@@ -405,6 +415,23 @@ function statusLabel(status: string): string {
 <style scoped>
 .wrap { padding: 14px 14px calc(90px + env(safe-area-inset-bottom)); max-width: 620px; margin: 0 auto; }
 
+/* 抽屉内：自身就是滚动容器，顶部留安全区，底部留 FAB 空间 */
+.embedded {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden; /* 抽屉里横向滚动条很碍眼（实测会出现） */
+  padding: 12px 14px calc(84px + env(safe-area-inset-bottom));
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 抽屉宽度有限：卡片和按钮都不许撑破容器 */
+.embedded .list li,
+.embedded .task-group,
+.embedded .segmented { max-width: 100%; }
+.embedded .sub .line,
+.embedded .sub .dir { min-width: 0; }
+
 .model-name { margin: 0 0 10px; font-size: 12px; overflow-wrap: anywhere; }
 .meta { display: flex; align-items: center; gap: 7px; font-size: 12px; padding: 4px 2px 10px; }
 
@@ -421,7 +448,13 @@ function statusLabel(status: string): string {
 .task-group { margin-bottom: 14px; }
 .group-toggle { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; margin-bottom: 6px; }
 .group-path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.list {
+  list-style: none; margin: 0; padding: 0;
+  display: grid; gap: 8px;
+  /* minmax(0,1fr)：grid 项的 min-width 默认是 auto，长标题会把卡片撑得比容器还宽
+     （抽屉里表现为状态徽标被裁掉 + 横向滚动） */
+  grid-template-columns: minmax(0, 1fr);
+}
 .list li {
   background: var(--bg-soft);
   border: 1px solid var(--line);
@@ -431,8 +464,9 @@ function statusLabel(status: string): string {
 }
 .list li:active { background: var(--bg-raise); }
 
-.row { display: flex; align-items: center; gap: 10px; }
-.title { font-size: 14px; font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.row .pill { flex: 0 0 auto; }
+.title { font-size: 14px; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub { display: flex; gap: 8px; font-size: 12px; margin-top: 5px; }
 .sub .line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub .held { color: var(--warn); }
@@ -460,17 +494,20 @@ function statusLabel(status: string): string {
 .empty { text-align: center; padding: 32px 12px; font-size: 13px; }
 
 .fab {
-  position: fixed;
+  position: sticky;
   left: 50%;
   transform: translateX(-50%);
-  bottom: calc(18px + env(safe-area-inset-bottom));
-  padding: 13px 26px;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  margin: 12px auto 0;
+  display: block;
+  padding: 12px 24px;
   border-radius: 999px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  z-index: 2;
 }
 
 .composer {
-  position: fixed;
+  position: sticky;
   left: 0;
   right: 0;
   bottom: 0;

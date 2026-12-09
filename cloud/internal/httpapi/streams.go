@@ -290,6 +290,11 @@ func (s *Server) ingestBridgeFrame(ctx context.Context, dev model.Device, env pr
 		s.cfg.Log.Warn("bridge frame without usable pairId", "type", env.Type)
 		return
 	}
+	// 诊断：历史帧丢失时肉眼看不见任何异常（手机只表现为"永远空白"），
+	// 这里记下到达云端的大小，能把"bridge 没发/连接丢了/发布失败"三选一排除掉。
+	if env.Type == protocol.TypeHistoryData {
+		s.cfg.Log.Info("history.data 到达", "pair", env.PairID, "task", env.TaskID, "bytes", len(env.Payload))
+	}
 	// 防越权：bridge 只能给属于自己设备的 pair 发事件
 	if pair, err := s.cfg.Store.PairByID(ctx, pairID); err != nil || pair.DeviceID != dev.ID {
 		s.cfg.Log.Warn("bridge frame for foreign pair", "type", env.Type, "pair", env.PairID)

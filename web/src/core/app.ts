@@ -56,6 +56,12 @@ export interface AppControllerOptions {
 
 const APPROVAL_POLL_MS = 2_000;
 const APPROVAL_POLL_LIMIT_MS = 5 * 60_000;
+/**
+ * 历史请求的重试节奏（毫秒）。第 n 次重试等这么久；数组长度 = 最多重试次数。
+ * 参考：SSE 帧正常 1 秒内到；4s 足够判断"这帧丢了"。
+ */
+const HISTORY_RETRY_DELAYS = [4_000, 8_000, 15_000];
+
 const TASKS_REFRESH_MS = 30_000;
 const MODEL_QUERY_TIMEOUT_MS = 15_000;
 
@@ -109,6 +115,8 @@ export class AppController {
   #approvalTimer: ReturnType<typeof setInterval> | null = null;
   /** #recoverCredentials 的重入锁：401 会连发，只处理一次 */
   #recovering = false;
+  /** 历史请求的重试定时器（taskId → timer） */
+  #historyRetries = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(opts: AppControllerOptions) {
     this.#api = new ApiClient({ baseUrl: opts.baseUrl ?? "" });
@@ -640,7 +648,7 @@ export class AppController {
    * 拉取任务历史。只在「本地没有完整内容」时调用：
    * 刷新后 / 隔天回来 / ring 已被云端丢弃的情况下，本地 blocks 是残缺或空的。
    */
-  async loadHistory(taskId: string, refresh = false): Promise<void> {
+  async loadHistory(taskId: string, refresh = false, attempt = 0): Promise<void> {
     const { pairToken, pairId } = this.#creds.load();
     if (!pairToken || !pairId) return;
     const task = this.store.snapshot().byId[taskId];
@@ -653,6 +661,7 @@ export class AppController {
     try {
       await this.#api.history(pairToken, pairId, taskId, refresh ? task?.historyRevision : undefined);
       // 应答走 SSE（history.data），不在这里等
+      this.#armHistoryRetry(taskId, refresh, attempt);
     } catch (error) {
       if (error instanceof ApiError && error.code === "no_session") {
         // 老任务没有 sessionId（该字段是后加的），静默降级
@@ -660,6 +669,31 @@ export class AppController {
       }
       throw error;
     }
+  }
+
+  /**
+   * 历史请求的**显式重试**。
+   *
+   * 为什么必须有：`/api/history` 只是把请求转给 bridge（202），正文从 SSE 回来。
+   * 这条链路会丢帧——实测 Mac 到云端每几分钟抖一次，回复正好撞上就永远收不到，
+   * 手机上表现为"历史一直空白"。而重试原本只是"列表轮询顺带触发"的副作用，
+   * 一旦没有其它事件就再也不会重试。这里按 4s/8s/15s 补三次，收不到才放弃。
+   */
+  #armHistoryRetry(taskId: string, refresh: boolean, attempt = 0): void {
+    const previous = this.#historyRetries.get(taskId);
+    if (previous) clearTimeout(previous);
+    if (attempt >= HISTORY_RETRY_DELAYS.length) return;
+    const delay = HISTORY_RETRY_DELAYS[attempt] as number;
+    const timer = setTimeout(() => {
+      this.#historyRetries.delete(taskId);
+      const task = this.store.snapshot().byId[taskId];
+      // 已经拿到了（historyLoaded 且内容非空）就不再骚扰 bridge
+      if (!task || (task.historyLoaded && task.blocks.length > 0)) return;
+      void this.loadHistory(taskId, refresh, attempt + 1).catch(() => {
+        /* 重试失败就安静放弃，页面上的提示已经说明"会自动重试" */
+      });
+    }, delay);
+    this.#historyRetries.set(taskId, timer);
   }
 
   async refreshWorkspaces(): Promise<void> {
@@ -670,6 +704,8 @@ export class AppController {
   dispose(): void {
     this.#stopSse();
     this.#stopApprovalPolling();
+    for (const timer of this.#historyRetries.values()) clearTimeout(timer);
+    this.#historyRetries.clear();
   }
 }
 

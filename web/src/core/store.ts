@@ -64,6 +64,8 @@ export interface TaskView {
   queuePosition?: number;
   /** 是否已从磁盘拉取过完整历史 */
   historyLoaded?: boolean;
+  /** 历史被截断（只回放了最近若干块，更早的内容仍在电脑上） */
+  historyTruncated?: boolean;
   /** 排队被挂起的原因（例如 terminal_busy：终端正在使用该目录） */
   holdReason?: string;
   /**
@@ -609,7 +611,11 @@ export class TaskStore {
     const pending = task.blocks.filter(
       (b) => b.kind === "user" && b.optimistic,
     );
-    task.blocks = payload.blocks.map((block) => ({ ...block }));
+    // 历史里的工具调用都是**已经结束**的：不标 done 会永远显示"运行中"，
+    // 而且会按"运行中"自动展开（实测刷新后的历史整页都是展开的工具卡）
+    task.blocks = payload.blocks.map((block) =>
+      block.kind === "tool" ? { ...block, done: true } : { ...block },
+    );
     for (const block of pending) {
       if (block.kind === "user" && !task.blocks.some(
         (b) => b.kind === "user" && b.text === block.text,
@@ -619,6 +625,7 @@ export class TaskStore {
     }
     task.historyLoaded = true;
     task.historyRevision = payload.revision;
+    task.historyTruncated = Boolean(payload.truncated);
   }
 
   // ── 内部：审批 ──────────────────────────────────────────────

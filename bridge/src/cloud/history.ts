@@ -23,6 +23,8 @@ export interface HistoryBlock {
   argsText?: string;
   resultText?: string;
   isError?: boolean;
+  /** 历史块恒为 true（都是已结束的调用），让手机端不必靠猜 */
+  done?: boolean;
   /** image 块：内联 base64（小图）；blobImage 块：blob 引用（大图） */
   data?: string;
   mimeType?: string;
@@ -61,7 +63,18 @@ export interface HistoryResult {
   truncated?: boolean;
 }
 
-const MAX_BLOCKS = 3000;
+/**
+ * 单次回放的块数上限。
+ *
+ * 为什么从 3000 降到 600：实测一个长会话 3000 块 = **3.17MB 的单帧**，
+ * 而手机侧 SSE 会周期性断连（40~60 秒一次）。大帧传到一半被断开就是白传，
+ * 手机上表现为"历史一直空白、每 10 秒重试一次"，永远填不满（实测踩过）。
+ * 600 块约 0.7MB，能稳定送达；更早的内容本来就很少有人回看。
+ */
+const MAX_BLOCKS = 600;
+
+/** 单次回放的大致字节上限（块数之外的第二道闸，防止单块特别大时又爆帧）。 */
+const MAX_BYTES = 1_200_000;
 
 /**
  * 按 sessionId 定位文件。
@@ -220,6 +233,8 @@ export async function loadSessionHistory(
                 // 格式化规则与实时流共用（web/src/core/toolformat.ts 的镜像），
                 // 否则刷新前后同一次调用会长得不一样
                 argsText: formatToolArgs(String(block.name ?? "tool"), toolArgsOf(rawBlock)),
+                // 历史里的调用都已经结束了：显式标记，别让 UI 显示"运行中"
+                done: true,
               };
               blocks.push(toolBlock);
               byToolCall.set(block.id, toolBlock);
@@ -268,6 +283,16 @@ export async function loadSessionHistory(
   if (blocks.length > MAX_BLOCKS) {
     truncated = true;
     blocks.splice(0, blocks.length - MAX_BLOCKS);
+  }
+  // 块数达标但单块很大（例如超长 diff/日志）时继续从头部裁，宁可少显示也不爆帧
+  let bytes = 0;
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    bytes += JSON.stringify(blocks[i]).length;
+    if (bytes > MAX_BYTES) {
+      truncated = true;
+      blocks.splice(0, i + 1);
+      break;
+    }
   }
   const result: HistoryResult = { blocks };
   if (truncated) result.truncated = true;

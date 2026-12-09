@@ -24,6 +24,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   back: [];
+  /** 打开侧滑抽屉（任务列表） */
+  menu: [];
   steer: [text: string, mode: "steer" | "follow_up", model?: string];
   refreshModels: [];
   /** 任务压根没跑起来（目录不存在 / pi 起不来）→ 用同一目录重建 */
@@ -180,6 +182,7 @@ function send(): void {
   <div class="detail">
     <!-- 顶栏：任务标题 + 目录（模仿 Workbuddy 详情页 header 的信息密度） -->
     <div class="detail-header">
+      <button class="menu" aria-label="任务列表" @click="emit('menu')">☰</button>
       <button class="back" @click="emit('back')">←</button>
       <div class="dh-main">
         <div class="dh-title" :title="props.task?.title">{{ props.task?.title ?? "…" }}</div>
@@ -223,6 +226,10 @@ function send(): void {
           />
           <FileBlock v-else-if="block.kind === 'file'" :block="block" />
         </template>
+
+        <p v-if="props.task.historyTruncated && props.task.blocks.length > 0" class="truncated-hint muted">
+          仅显示最近的内容（更早的记录仍在电脑上的会话文件里）
+        </p>
 
         <p v-if="props.task.blocks.length === 0" class="muted center">
           {{ emptyHint(props.task) }}
@@ -346,6 +353,11 @@ function send(): void {
   background: var(--bg);
   flex: 0 0 auto;
 }
+.detail-header .menu {
+  flex: 0 0 auto; width: 32px; height: 32px; padding: 0;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--bg-soft); font-size: 15px; line-height: 1;
+}
 .detail-header .back {
   flex: 0 0 auto; width: 32px; height: 32px;
   border: 1px solid var(--line); border-radius: 50%;
@@ -382,6 +394,14 @@ function send(): void {
 .headline .sub { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 10px; flex-wrap: wrap; }
 
 .center { text-align: center; color: var(--fg-dim); font-size: 13px; padding: 24px 0; }
+.truncated-hint {
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  font-size: 12px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  text-align: center;
+}
 .exit { font-size: 12px; padding: 10px 0; }
 
 footer {

@@ -5,7 +5,7 @@
  * 路由极简（hash）：`#/` 列表，`#/t/<taskId>` 详情。
  * 三个视图之间没有共享状态，全部来自 useBridge 的快照。
  */
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { bootstrap, useBridge } from "./composables/useBridge.ts";
 import PairingView from "./views/PairingView.vue";
 import TaskListView from "./views/TaskListView.vue";
@@ -24,6 +24,8 @@ import type { UiRequestPayload } from "@wire";
  */
 const isLoopback = ["127.0.0.1", "localhost", "::1"].includes(location.hostname);
 const deviceMode = ref(isLoopback && (location.hash === "#/device" || location.pathname === "/device"));
+// 本地控制台不需要抽屉
+const drawerDisabled = computed(() => deviceMode.value);
 
 const { state, actions } = useBridge();
 
@@ -40,6 +42,19 @@ const busy = ref(false);
 /** 从失败任务「重新创建」带回来的目录（交给列表页预填输入面板） */
 const prefillWorkspace = ref<string | undefined>(undefined);
 const actionError = ref<string | undefined>(undefined);
+
+/** 侧滑抽屉（任务列表）开合：菜单从左侧推出来，主区域始终留给对话 */
+const drawerOpen = ref(false);
+/** 抽屉里点「新任务」时转发给列表页 */
+const composerHint = ref(0);
+
+watch(drawerOpen, (open) => {
+  // 抽屉打开时禁止背景滚动，避免抽屉和列表同时滚（手机上很容易发生）
+  document.body.style.overflow = open ? "hidden" : "";
+});
+onBeforeUnmount(() => {
+  document.body.style.overflow = "";
+});
 
 window.addEventListener("hashchange", () => {
   route.value = location.hash || "#/";
@@ -215,15 +230,7 @@ async function handleAnswer(
     <DeviceView v-if="deviceMode" />
 
     <template v-else>
-    <!-- 列表页用 App 的 header；详情页有自己的顶栏（标题+目录），双层会挤 -->
-    <header v-if="state.phase === 'ready' && !activeTaskId">
-      <div class="brand">
-        <span class="dot" :data-on="state.view.bridgeOnline ? 'true' : 'false'" />
-        <strong>pi</strong>
-        <span class="muted sse">{{ sseLabel }}</span>
-      </div>
-      <button class="ghost" @click="confirmUnpair">断开</button>
-    </header>
+
 
     <div v-if="approvals.length > 0 && !activeTask?.pendingApproval" class="approval-banner" @click="go(`#/t/${approvals[0]!.taskId}`)">
       {{ approvals.length }} 个操作等待审批 →
@@ -247,6 +254,58 @@ async function handleAnswer(
     </div>
 
     <template v-else>
+      <!-- 侧滑抽屉：任务列表。点菜单图标从左向右推出，遮罩点击关闭 -->
+      <aside v-if="!drawerDisabled" class="drawer" :class="{ open: drawerOpen }" aria-label="任务列表">
+        <div class="drawer-head">
+          <span class="drawer-title">任务</span>
+          <button class="drawer-close" aria-label="关闭" @click="drawerOpen = false">×</button>
+        </div>
+        <TaskListView
+          :tasks="state.view.tasks"
+          :workspaces="state.workspaces"
+          :dirs="state.dirs"
+          :models="state.models"
+          :default-model="state.defaultModel"
+          :capacity="state.capacity"
+          :bridge-online="state.view.bridgeOnline"
+          :primed="state.primed"
+          :busy="busy"
+          :error="actionError"
+          :embedded="true"
+          :open-composer-key="composerHint"
+          ref="taskListRef"
+          @create="handleCreate"
+          @upload="handleUpload"
+          @refresh-models="run(() => actions.refreshModels())"
+          :prefill-workspace="prefillWorkspace"
+          @open="(taskId) => { drawerOpen = false; go(`#/t/${encodeURIComponent(taskId)}`); }"
+        />
+      </aside>
+      <div v-if="drawerOpen && !drawerDisabled" class="scrim" @click="drawerOpen = false" />
+
+      <!-- landing：没有选中任务时主区域给一个入口页（与抽屉并存） -->
+      <section v-if="!activeTaskId" class="landing">
+        <div class="landing-head" :class="{ hidden: drawerOpen }">
+          <button class="menu" aria-label="任务列表" @click="drawerOpen = true">☰</button>
+          <div class="brand">
+            <span class="dot" :data-on="state.view.bridgeOnline ? 'true' : 'false'" />
+            <strong>pi</strong>
+            <span class="muted sse">{{ sseLabel }}</span>
+          </div>
+          <button class="ghost" @click="confirmUnpair">断开</button>
+        </div>
+        <div class="landing-inner">
+          <p class="landing-mark">pi</p>
+          <p class="landing-sub muted">远程控制你电脑上的 pi</p>
+          <button class="primary landing-new" @click="drawerOpen = true; composerHint += 1">
+            ＋ 新建任务
+          </button>
+          <p v-if="state.view.tasks.length > 0" class="landing-hint muted">
+            或从左侧菜单选择已有任务（{{ state.view.tasks.length }} 个）
+          </p>
+        </div>
+      </section>
+
       <TaskDetailView
         v-if="activeTaskId"
         :task="activeTask"
@@ -256,37 +315,85 @@ async function handleAnswer(
         :busy="busy"
         :error="actionError"
         @back="go('#/')"
+        @menu="drawerOpen = true"
         @steer="(text, mode, model) => run(() => actions.steerTask(activeTaskId!, text, mode, model))"
         @recreate="handleRecreate"
         @cancel="run(() => actions.cancelTask(activeTaskId!))"
         @answer="handleAnswer"
       />
-      <TaskListView
-        v-else
-        :tasks="state.view.tasks"
-        :workspaces="state.workspaces"
-        :dirs="state.dirs"
-        :models="state.models"
-        :default-model="state.defaultModel"
-        :capacity="state.capacity"
-        :bridge-online="state.view.bridgeOnline"
-        :primed="state.primed"
-        :busy="busy"
-        :error="actionError"
-        ref="taskListRef"
-        @create="handleCreate"
-        @upload="handleUpload"
-        @refresh-models="run(() => actions.refreshModels())"
-        :prefill-workspace="prefillWorkspace"
-        @open="(taskId) => go(`#/t/${encodeURIComponent(taskId)}`)"
-      />
+
     </template>
     </template>
   </div>
 </template>
 
 <style scoped>
-.app { display: flex; flex-direction: column; height: 100%; }
+.menu {
+  flex: 0 0 auto; width: 34px; height: 34px; padding: 0;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--bg-soft); font-size: 16px; line-height: 1;
+}
+.app { display: flex; flex-direction: column; height: 100%; position: relative; }
+
+/* ── 侧滑抽屉：从左推出，盖住主区域 ── */
+.drawer {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: min(86vw, 380px);
+  background: var(--bg);
+  border-right: 1px solid var(--line);
+  z-index: 60;
+  transform: translateX(-100%);
+  transition: transform 0.22s ease;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 12px 0 32px rgba(0, 0, 0, 0.5);
+}
+.drawer.open { transform: translateX(0); }
+.drawer-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: calc(10px + env(safe-area-inset-top)) 14px 10px;
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+.drawer-title { font-size: 15px; font-weight: 600; }
+.drawer-close {
+  width: 30px; height: 30px; padding: 0; border-radius: 50%;
+  font-size: 18px; line-height: 1; color: var(--fg-dim);
+}
+.scrim {
+  position: absolute; inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  z-index: 55;
+}
+
+/* ── landing：没有任务时的主区域 ── */
+.landing { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.landing-head {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex; align-items: center; gap: 10px;
+  padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  flex: 0 0 auto;
+}
+.landing-head.hidden { display: none; }
+.landing-inner {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+.landing-inner { text-align: center; max-width: 320px; }
+.landing-mark { font-size: 34px; font-weight: 700; margin: 0 0 6px; letter-spacing: 0.02em; }
+.landing-sub { font-size: 14px; margin: 0 0 26px; }
+.landing-new { padding: 13px 30px; border-radius: 999px; font-size: 15px; }
+.landing-hint { font-size: 12px; margin: 18px 0 0; }
 
 header {
   display: flex;

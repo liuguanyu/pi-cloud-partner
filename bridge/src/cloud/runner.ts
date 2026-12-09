@@ -347,6 +347,13 @@ export class Runner {
       missing: Boolean(result.missing),
       model: result.model,
     });
+    // 诊断用：历史帧一旦发不出去，手机上就是"永远空白"，必须能看出是哪一步丢的
+    this.#opts.log("历史帧外发", {
+      taskId: req.taskId,
+      pairId: req.pairId || this.#pairIdFor(req.taskId) || null,
+      handoff: Boolean(req.handoff),
+      blocks: blocks.length,
+    });
     this.#opts.onUp(
       envelope(Up.historyData, {
         pairId: req.pairId || this.#pairIdFor(req.taskId),
