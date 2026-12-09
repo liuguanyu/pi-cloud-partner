@@ -92,13 +92,14 @@ watch(
 // 判据用「blocks 为空」而不是「任务已结束」：云端重启会清空 ring，
 // 进行中的任务同样会变成"本地什么都没有"，此时更应该显示磁盘上的真实进度。
 watch(
-  () => activeTask.value,
-  (task) => {
-    if (!task) return;
-    if (task.historyLoaded) return;
-    if (task.blocks.length > 0) return;
-    void run(() => actions.loadHistory(task.taskId));
+  () => activeTaskId.value,
+  (taskId) => {
+    if (!taskId) return;
+    const task = state.value.view.byId[taskId];
+    if (!task || task.historyLoaded || task.blocks.length > 0) return;
+    void run(() => actions.loadHistory(taskId));
   },
+  { immediate: true },
 );
 
 // 交接来的会话：Mac 那边可能又继续聊了。打开详情时主动拉一次最新历史；
@@ -214,8 +215,8 @@ async function handleAnswer(
     <DeviceView v-if="deviceMode" />
 
     <template v-else>
-    <header v-if="state.phase === 'ready'">
-      <button v-if="activeTaskId" class="back" @click="go('#/')">←</button>
+    <!-- 列表页用 App 的 header；详情页有自己的顶栏（标题+目录），双层会挤 -->
+    <header v-if="state.phase === 'ready' && !activeTaskId">
       <div class="brand">
         <span class="dot" :data-on="state.view.bridgeOnline ? 'true' : 'false'" />
         <strong>pi</strong>

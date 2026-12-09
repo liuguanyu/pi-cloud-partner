@@ -38,7 +38,7 @@ let controller: AppController | null = null;
 
 function getController(): AppController {
   if (!controller) {
-    controller = new AppController({ storage: window.localStorage });
+    controller = new AppController({ storage: window.localStorage, baseUrl: import.meta.env.DEV ? "" : undefined });
   }
   return controller;
 }

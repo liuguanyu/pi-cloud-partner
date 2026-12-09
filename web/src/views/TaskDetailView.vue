@@ -135,6 +135,12 @@ onMounted(async () => {
  */
 function emptyHint(task: TaskView): string {
   if (!isTerminal(task.status)) return "等待输出…";
+  // 交接来的任务内容在电脑磁盘上，手机这边是空的：这时空白不代表「没有输出」，
+  // 而是历史还没取回来。链路抖动（实测这台 Mac 到云端每分钟都在断）会让取回
+  // 失败并自动重试，必须把这件事说出来，否则就是个说不清的黑屏。
+  if (!task.historyLoaded && (task.handoff || task.cursor > 0)) {
+    return "正在从电脑读取历史…（链路不稳定时会自动重试）";
+  }
   if (task.exitReason === "not_started") {
     return "任务没有开始。请在任务列表刷新工作目录后，重新创建任务。";
   }
@@ -149,6 +155,17 @@ function emptyHint(task: TaskView): string {
   return "这次任务没有产生输出。";
 }
 
+function shortModel(model: string): string {
+  const slash = model.lastIndexOf("/");
+  return slash >= 0 ? model.slice(slash + 1) : model;
+}
+
+function shortPath(path: string): string {
+  if (!path) return "";
+  const parts = path.split("/").filter(Boolean);
+  return parts.slice(-2).join("/");
+}
+
 function send(): void {
   // Enter 键绕过按钮的 disabled，这里必须自己拦住重复发送
   if (props.busy || !canSend.value) return;
@@ -161,17 +178,26 @@ function send(): void {
 
 <template>
   <div class="detail">
+    <!-- 顶栏：任务标题 + 目录（模仿 Workbuddy 详情页 header 的信息密度） -->
+    <div class="detail-header">
+      <button class="back" @click="emit('back')">←</button>
+      <div class="dh-main">
+        <div class="dh-title" :title="props.task?.title">{{ props.task?.title ?? "…" }}</div>
+        <div v-if="props.task?.workspace" class="dh-dir muted mono" :title="props.task.workspace">
+          {{ shortPath(props.task.workspace) }}
+        </div>
+      </div>
+    </div>
+
     <div ref="scroller" class="timeline" @scroll.passive="measure">
       <p v-if="!props.task" class="muted center">任务不存在或尚未同步</p>
       <template v-else>
         <div class="headline">
-          <h2>{{ props.task.title }}</h2>
           <div class="sub muted">
             <span class="pill" :data-status="props.task.status">{{ props.task.status }}</span>
-            <span v-if="props.task.workspace" class="mono">{{ props.task.workspace }}</span>
             <span v-if="props.task.isolation === 'worktree'" class="pill">worktree</span>
+            <span v-if="props.task.model" class="task-model">模型 <code>{{ props.task.model }}</code></span>
           </div>
-          <p v-if="props.task.model" class="task-model muted">模型 <code>{{ props.task.model }}</code></p>
         </div>
 
         <template v-for="(block, index) in props.task.blocks" :key="index">
@@ -240,33 +266,50 @@ function send(): void {
       </div>
     </div>
 
-    <div v-if="props.task" class="next-model">
-      <label for="next-model">下一轮模型</label>
-      <select id="next-model" v-model="nextModel" :disabled="props.busy || !props.bridgeOnline || (terminal && !resumable)">
-        <option value="">{{ props.task.model ? `沿用 ${props.task.model}` : '沿用当前模型' }}</option>
-        <option v-for="model in props.models" :key="model" :value="model">{{ model }}</option>
-      </select>
-      <button v-if="props.models.length === 0" type="button" :disabled="props.busy || !props.bridgeOnline" @click="emit('refreshModels')">重新获取</button>
-    </div>
-
-    <p v-if="props.task && !terminal" class="model-hint muted">当前回合结束后，所选模型随下一条续聊消息生效。</p>
-
-    <footer>
-      <button v-if="!terminal" class="danger" :disabled="props.busy" @click="emit('cancel')">中断</button>
+    <footer class="chat-composer">
       <textarea
         v-model="draft"
         rows="1"
         :disabled="!resumable && terminal"
         :placeholder="
           !terminal
-            ? '插话（steer），不新建任务'
+            ? '发消息…'
             : resumable
               ? '继续对话（同一个会话，不新建任务）'
               : '任务已结束'
         "
         @keydown.enter.exact.prevent="send"
       />
-      <button class="primary" :disabled="!canSend || props.busy" @click="send">发送</button>
+      <div class="composer-bar">
+        <!-- 模型选择内嵌：发送前就选好下一轮用什么模型 -->
+        <select
+          v-if="props.task"
+          class="model-chip"
+          v-model="nextModel"
+          :disabled="props.busy || !props.bridgeOnline || (terminal && !resumable)"
+        >
+          <option value="">{{ props.task.model ? shortModel(props.task.model) : "模型" }}</option>
+          <option v-for="model in props.models" :key="model" :value="model">{{ shortModel(model) }}</option>
+        </select>
+        <button
+          v-if="props.models.length === 0"
+          type="button"
+          class="model-refresh"
+          :disabled="props.busy || !props.bridgeOnline"
+          title="重新获取模型列表"
+          @click="emit('refreshModels')"
+        >⟳</button>
+        <div class="spacer" />
+        <!-- 运行中：停止按钮常驻（替代原来单独的中断按钮） -->
+        <button
+          v-if="!terminal"
+          class="stop"
+          :disabled="props.busy"
+          title="中断任务"
+          @click="emit('cancel')"
+        >⏹</button>
+        <button class="primary send" :disabled="!canSend || props.busy" @click="send">发送</button>
+      </div>
     </footer>
     </div>
 
@@ -294,8 +337,47 @@ function send(): void {
 }
 
 .headline h2 { font-size: 16px; margin: 0 0 6px; }
-.next-model { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; }
-.next-model select { flex: 1; min-width: 0; }
+
+/* 顶栏 */
+.detail-header {
+  display: flex; align-items: center; gap: 8px;
+  padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  flex: 0 0 auto;
+}
+.detail-header .back {
+  flex: 0 0 auto; width: 32px; height: 32px;
+  border: 1px solid var(--line); border-radius: 50%;
+  background: var(--bg-soft); font-size: 16px; line-height: 1;
+}
+.dh-main { min-width: 0; flex: 1; }
+.dh-title {
+  font-size: 14px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dh-dir { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-model { font-size: 11px; overflow-wrap: anywhere; }
+.chat-composer { display: flex; flex-direction: column; gap: 6px; }
+.composer-bar { display: flex; align-items: center; gap: 8px; }
+.composer-bar .spacer { flex: 1; }
+.model-chip {
+  max-width: 46%; min-width: 0;
+  font-size: 12px; padding: 6px 8px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--bg-soft); color: var(--fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.stop {
+  flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%;
+  border: 1px solid var(--err); background: var(--bg-soft); color: var(--err);
+  font-size: 16px; line-height: 1;
+}
+.send { flex: 0 0 auto; padding: 8px 18px; }
+.model-refresh {
+  flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%;
+  border: 1px solid var(--line); background: var(--bg-soft); font-size: 13px;
+}
 .task-model { margin: 0 0 10px; font-size: 12px; overflow-wrap: anywhere; }
 .headline .sub { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 10px; flex-wrap: wrap; }
 

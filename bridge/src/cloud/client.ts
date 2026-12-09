@@ -39,7 +39,21 @@ export interface CloudClientOptions {
 }
 
 const BACKOFF_START_MS = 1_000;
-const BACKOFF_MAX_MS = 30_000;
+/**
+ * 退避上限。
+ *
+ * 实测这台 Mac 到云端的链路会频繁抖动（DNS ENOTFOUND 338 次、握手超时 209 次），
+ * 上限 30s 意味着一次抖动就要瞎等半分钟，期间所有上行帧全丢。压到 8s：
+ * 抖动结束能立刻恢复，代价只是失败时多几次握手。
+ */
+const BACKOFF_MAX_MS = 8_000;
+/** 离线期间允许排队的帧数（只排「重放到也安全」的类型，见 QUEUEABLE）。 */
+const PENDING_MAX = 32;
+/**
+ * 允许离线排队的帧类型：必须是**幂等的全量快照**，补发不会造成重复渲染。
+ * 增量事件（pi.event / task.summary）不进队列——它们靠下次状态变化自然补齐。
+ */
+const QUEUEABLE = new Set(["history.data"]);
 
 export class CloudClient {
   #opts: CloudClientOptions;
@@ -51,6 +65,8 @@ export class CloudClient {
   #rejectReady: ((e: Error) => void) | null = null;
   #heartbeat: ReturnType<typeof setInterval> | null = null;
   #attempt = 0;
+  /** 离线期间积压的、可安全补发的上行帧 */
+  #pending: Envelope[] = [];
   #welcome: BridgeWelcome | null = null;
   /** 最近一次收到任何字节（数据帧/pong）的时间，供活性看门狗判定 */
   #lastSeen = 0;
@@ -85,20 +101,51 @@ export class CloudClient {
     return this.#ready;
   }
 
-  /** 发送一帧；离线时返回 false（不排队，避免内存里堆无法送达的指令）。 */
+  /**
+   * 发送一帧。
+   *
+   * 实时增量（pi.event 等）离线时直接丢——重放旧增量只会让手机看到过期内容，
+   * 新状态本来就会再来一次。但 **history.data 是幂等的全量替换**，补发完全安全，
+   * 而且它的请求是走 WS 下来的：云端把请求推给 bridge 后链路正好断了，回复
+   * 就会人间蒸发，手机表现为「历史一直空白」，还每 10 秒重试一次（实测踩过）。
+   * 所以这类帧进小队列，重连后补发。
+   */
   send(env: Envelope): boolean {
     const ws = this.#ws;
     if (!ws || ws.readyState !== WS.OPEN) {
-      this.#log("发送失败：连接未就绪", { type: env.type });
+      if (QUEUEABLE.has(env.type)) {
+        this.#pending.push(env);
+        if (this.#pending.length > PENDING_MAX) this.#pending.shift();
+        this.#log("离线，已排队待补发", { type: env.type, queued: this.#pending.length });
+      } else {
+        this.#log("发送失败：连接未就绪", { type: env.type });
+      }
       return false;
     }
     try {
       ws.send(JSON.stringify(env));
+      this.#flushPending(ws);
       return true;
     } catch (error) {
       this.#log("发送异常", { type: env.type, error: String(error) });
       return false;
     }
+  }
+
+  /** 重连成功后把排队的帧补发出去。 */
+  #flushPending(ws: WS): void {
+    if (this.#pending.length === 0) return;
+    const queued = this.#pending.splice(0, this.#pending.length);
+    for (const env of queued) {
+      try {
+        ws.send(JSON.stringify(env));
+      } catch {
+        // 又断了：放回队首，下次重连再试
+        this.#pending.unshift(env);
+        break;
+      }
+    }
+    this.#log("已补发排队帧", { count: queued.length - this.#pending.length });
   }
 
   stop(): void {
@@ -184,6 +231,14 @@ export class CloudClient {
         }
         if (env.type === "bridge.welcome") {
           cleanup();
+          // 握手成功后立刻补发离线期间排队的帧（不等下一次 send 顺带触发）
+          void (async () => {
+            try {
+              this.#flushPending(ws);
+            } catch {
+              /* 忽略：下次重连再补 */
+            }
+          })();
           resolve((env.payload ?? {}) as BridgeWelcome);
         }
       });

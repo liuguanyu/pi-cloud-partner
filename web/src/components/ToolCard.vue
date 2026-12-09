@@ -37,8 +37,13 @@ const preview = computed(() => {
 });
 </script>
 
+<!-- 运行中的工具自动展开（能看见实时输出），结束后默认折叠（正文保持连续） -->
 <template>
-  <details class="tool" :data-error="props.block.isError ? 'true' : 'false'">
+  <details
+    class="tool"
+    :data-error="props.block.isError ? 'true' : 'false'"
+    :open="props.block.done ? undefined : true"
+  >
     <summary>
       <span class="name mono">{{ label }}</span>
       <span v-if="preview" class="preview mono">{{ preview }}</span>

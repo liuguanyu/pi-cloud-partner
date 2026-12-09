@@ -202,6 +202,20 @@ const taskGroups = computed(() => {
   }
   return [...groups].map(([workspace, tasks]) => ({ workspace, tasks }));
 });
+
+/** 按开始时间倒序（无开始时间的排最后），用于「最近」段 */
+const recentTasks = computed(() =>
+  [...props.tasks].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0)),
+);
+
+/** 当前展示哪一段：recent（最近）/ groups（按目录分组） */
+const listMode = ref<"recent" | "groups">("recent");
+
+/** 失败标记：failed / cancelled / not_started / spawn_failed 都标出来 */
+function isFailed(task: TaskView): boolean {
+  return task.status === "failed" || task.status === "cancelled" ||
+    task.exitReason === "not_started" || task.exitReason === "spawn_failed";
+}
 const expandedGroups = ref<Record<string, boolean>>({});
 function activeTaskCount(tasks: TaskView[]): number {
   return tasks.filter(({ status }) => ["running", "starting", "awaiting_approval", "queued"].includes(status)).length;
@@ -254,7 +268,38 @@ function statusLabel(status: string): string {
     </p>
 
     <p v-if="props.tasks.length === 0" class="empty muted">还没有任务。在下面输入你的第一个需求。</p>
-    <section v-for="({ workspace: groupPath, tasks }, index) in taskGroups" :key="groupPath" class="task-group">
+
+    <!-- 段切换：最近 / 按目录分组 -->
+    <div v-if="props.tasks.length > 0" class="segmented">
+      <button type="button" :class="{ on: listMode === 'recent' }" @click="listMode = 'recent'">最近</button>
+      <button type="button" :class="{ on: listMode === 'groups' }" @click="listMode = 'groups'">分组</button>
+    </div>
+
+    <!-- 最近：不分组，直接按时间倒序 -->
+    <section v-if="listMode === 'recent'" class="task-group">
+      <button type="button" class="group-toggle" aria-expanded="true">
+        <span>▾</span>
+        <span class="group-path">最近 {{ recentTasks.length }} 项</span>
+        <span v-if="activeTaskCount(recentTasks)" class="muted">{{ activeTaskCount(recentTasks) }} 项进行中</span>
+      </button>
+      <ul class="list">
+        <li v-for="task in recentTasks" :key="task.taskId" @click="emit('open', task.taskId)">
+          <div class="row">
+            <span class="title">{{ task.title }}</span>
+            <span v-if="isFailed(task)" class="fail-mark" title="此任务未正常完成">!</span>
+            <span class="pill" :data-status="task.status">{{ statusLabel(task.status) }}</span>
+          </div>
+          <div class="sub muted">
+            <span v-if="task.holdReason === 'terminal_busy'" class="held">终端正在使用该目录，已排队</span>
+            <span v-else-if="task.lastLine" class="line">{{ task.lastLine }}</span>
+            <span v-else class="dir">{{ shortPath(task.workspace) || task.workspace }}</span>
+          </div>
+        </li>
+      </ul>
+    </section>
+
+    <!-- 分组：按目录聚簇 -->
+    <section v-if="listMode === 'groups'" v-for="({ workspace: groupPath, tasks }, index) in taskGroups" :key="groupPath" class="task-group">
       <button type="button" class="group-toggle" :aria-expanded="groupOpen(groupPath, tasks, index)"
         @click="expandedGroups[groupPath] = !groupOpen(groupPath, tasks, index)">
         <span>{{ groupOpen(groupPath, tasks, index) ? '▾' : '▸' }}</span>
@@ -266,6 +311,7 @@ function statusLabel(status: string): string {
       <li v-for="task in tasks" :key="task.taskId" @click="emit('open', task.taskId)">
         <div class="row">
           <span class="title">{{ task.title }}</span>
+          <span v-if="isFailed(task)" class="fail-mark" title="此任务未正常完成">!</span>
           <span class="pill" :data-status="task.status">{{ statusLabel(task.status) }}</span>
         </div>
         <div class="sub muted">
@@ -390,6 +436,26 @@ function statusLabel(status: string): string {
 .sub { display: flex; gap: 8px; font-size: 12px; margin-top: 5px; }
 .sub .line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sub .held { color: var(--warn); }
+.sub .dir { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 失败标记：红色 ! 圆圈（模仿 Workbuddy 的异常任务徽标） */
+.fail-mark {
+  flex: 0 0 auto;
+  width: 16px; height: 16px; line-height: 14px;
+  border: 1px solid var(--err); color: var(--err);
+  border-radius: 50%; text-align: center; font-size: 11px; font-weight: 700;
+}
+
+/* 段切换：最近 / 分组 */
+.segmented {
+  display: flex; gap: 6px; margin: 4px 0 12px;
+}
+.segmented button {
+  flex: 1; padding: 7px 0; font-size: 13px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--bg-soft); color: var(--fg-dim);
+}
+.segmented button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 .empty { text-align: center; padding: 32px 12px; font-size: 13px; }
 
