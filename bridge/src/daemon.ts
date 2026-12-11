@@ -291,6 +291,7 @@ async function main(): Promise<void> {
             taskId: payload.taskId,
             sessionId: payload.sessionId,
             sinceMs: payload.sinceMs,
+            beforeMs: payload.beforeMs,
             handoff: payload.handoff,
             revision: payload.revision,
             // 回显请求方给的 pairId：daemon 重启后本地不认识旧任务

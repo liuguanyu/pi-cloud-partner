@@ -403,6 +403,8 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TaskID   string `json:"taskId"`
 		Revision string `json:"revision"`
+		// "载入更早"游标（unix ms）：手机端翻完一页后带着它回来
+		BeforeMs int64 `json:"beforeMs"`
 	}
 	if err := decode(r, &body); err != nil {
 		s.fail(w, err)
@@ -442,6 +444,11 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if task.StartedAt != nil {
 		payload["sinceMs"] = *task.StartedAt
+	}
+	// "载入更早"游标：普通任务窗口 [sinceMs, beforeMs)，交接任务窗口 [0, beforeMs)。
+	// 交接任务恰恰是最需要分页的（整段会话），不能排除（实测踩过）
+	if body.BeforeMs > 0 {
+		payload["beforeMs"] = body.BeforeMs
 	}
 	env, err := protocol.New(protocol.TypeHistoryGet, s.cfg.Now()).WithPayload(payload)
 	if err != nil {

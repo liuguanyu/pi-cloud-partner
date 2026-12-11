@@ -82,6 +82,8 @@ interface HistoryRequest {
   pairId: string;
   /** 只取该时间点之后的消息（任务开始时间） */
   sinceMs?: number;
+  /** 分页游标：只取该时间点之前的消息（"载入更早"） */
+  beforeMs?: number;
   handoff?: boolean;
   revision?: string;
 }
@@ -326,6 +328,7 @@ export class Runner {
     const result = await loadSessionHistory(req.sessionId, {
       sessionDir: this.#opts.sessionDir,
       sinceMs: req.sinceMs,
+      beforeMs: req.beforeMs,
     });
     // 历史块里的内联大图 → blob 引用，避免 historyData 帧被撑大
     const blocks = await this.#blobsifyHistoryImages(result.blocks, req.pairId || this.#pairIdFor(req.taskId));
@@ -366,6 +369,7 @@ export class Runner {
           ...(result.model ? { model: result.model } : {}),
           ...(result.missing ? { missing: true } : {}),
           ...(result.truncated ? { truncated: true } : {}),
+          ...(result.beforeMs ? { beforeMs: result.beforeMs } : {}),
         },
       }),
     );

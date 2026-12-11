@@ -28,6 +28,7 @@ export interface BridgeApi {
     revokePair(): Promise<void>;
     unpair(): Promise<void>;
     loadHistory(taskId: string, refresh?: boolean): Promise<void>;
+    loadOlderHistory(taskId: string): Promise<void>;
     refreshModels(): Promise<void>;
     refreshWorkspaces(): Promise<void>;
     refresh(): Promise<void>;
@@ -74,6 +75,7 @@ export function useBridge(): BridgeApi {
       revokePair: () => app.revokePair(),
       unpair: () => app.unpair(),
       loadHistory: (taskId, refresh) => app.loadHistory(taskId, refresh),
+      loadOlderHistory: (taskId) => app.loadOlderHistory(taskId),
       refreshModels: () => app.refreshModels(),
       refreshWorkspaces: () => app.refreshWorkspaces(),
       refresh: () => app.refresh(),

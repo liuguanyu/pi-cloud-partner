@@ -169,6 +169,8 @@ export interface HistoryGetPayload {
   sessionId: string;
   /** 任务开始时间（unix ms）。bridge 据此裁剪，避免返回整个会话 */
   sinceMs?: number;
+  /** "载入更早"游标：只取该时间（unix ms）之前的消息；上次 history.data 的 beforeMs */
+  beforeMs?: number;
 }
 
 /** history.data 载荷：扁平 block 列表，与 web 的 TaskView.blocks 同构 */
@@ -189,6 +191,8 @@ export interface HistoryDataPayload {
   model?: string;
   missing?: boolean;
   truncated?: boolean;
+  /** 还有更早内容时的分页游标；缺省 = 已翻到头（手机端据此隐藏"载入更早"） */
+  beforeMs?: number;
 }
 
 /** 待审批请求的完整信息，重连后云端用它把弹层重新推给手机 */

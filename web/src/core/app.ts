@@ -658,6 +658,8 @@ export class AppController {
       if (!task.handoff && !isTerminal(task.status)) return;
     }
     if (!refresh && task?.historyLoaded) return;
+    // 整页拉取：先清掉分页游标（#applyHistory 靠它区分"整页替换 / 更早一页"）
+    this.store.prepareHistoryFetch(taskId, false);
     try {
       await this.#api.history(pairToken, pairId, taskId, refresh ? task?.historyRevision : undefined);
       // 应答走 SSE（history.data），不在这里等
@@ -668,6 +670,26 @@ export class AppController {
         return;
       }
       throw error;
+    }
+  }
+
+  /**
+   * 「载入更早」：带着游标回 bridge 取下一页（更早的 600 块）。
+   * 防连点：上一页还在路上时不再发第二个请求（否则同一页会被合并两次）。
+   */
+  async loadOlderHistory(taskId: string): Promise<void> {
+    const { pairToken, pairId } = this.#creds.load();
+    if (!pairToken || !pairId) return;
+    const task = this.store.snapshot().byId[taskId];
+    // 没有游标 = 已翻到头（交接任务同样分页：它的窗口是 [0, beforeMs)）
+    if (!task?.historyBeforeMs || task.historyMorePending) return;
+    this.store.prepareHistoryFetch(taskId, true);
+    try {
+      await this.#api.history(pairToken, pairId, taskId, undefined, task.historyBeforeMs);
+      // 应答走 SSE（history.data）；如果丢了，用户再按一次即可（游标没动，
+      // 重发同一页是幂等的——bridge 按时间窗口取数据，不消耗状态）
+    } catch {
+      /* 失败就安静；按钮还在，游标还在，可以重试 */
     }
   }
 

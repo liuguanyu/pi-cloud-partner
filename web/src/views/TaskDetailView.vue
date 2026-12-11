@@ -30,6 +30,8 @@ const emit = defineEmits<{
   refreshModels: [];
   /** 任务压根没跑起来（目录不存在 / pi 起不来）→ 用同一目录重建 */
   recreate: [workspace: string];
+  /** 载入更早的历史页（分页游标在 store 里） */
+  loadOlder: [];
   cancel: [];
   answer: [approval: UiRequestPayload & { taskId: string }, decision: "approve" | "deny" | { value: unknown }];
 }>();
@@ -77,6 +79,30 @@ const canRecreate = computed(() => {
   return Boolean(props.task?.workspace) && (reason === "not_started" || reason === "spawn_failed");
 });
 const showJump = computed(() => !atBottom.value);
+// 载入更早：翻页时用户正看着中间某条消息，新内容插到顶部后必须把滚动位置补回去，
+// 否则视口会突然跳到最顶部（用户正在读的内容没了，很恶心）
+let preOlderTop = 0;
+let pendingOlder = false;
+function onLoadOlder(): void {
+  preOlderTop = scroller.value?.scrollTop ?? 0;
+  pendingOlder = true;
+  emit("loadOlder");
+}
+watch(
+  () => props.task?.blocks.length,
+  async (len, oldLen) => {
+    if (!pendingOlder) return;
+    if (len === undefined || oldLen === undefined || len <= oldLen) return;
+    await nextTick();
+    pendingOlder = false;
+    const node = scroller.value;
+    if (!node) return;
+    const firstEl = node.querySelector(".timeline > *:not(.headline)") as HTMLElement | null;
+    if (!firstEl) return;
+    node.scrollTop = preOlderTop + firstEl.getBoundingClientRect().height + 8;
+    preOlderTop = 0;
+  },
+);
 
 const BOTTOM_THRESHOLD_PX = 80;
 
@@ -227,9 +253,19 @@ function send(): void {
           <FileBlock v-else-if="block.kind === 'file'" :block="block" />
         </template>
 
-        <p v-if="props.task.historyTruncated && props.task.blocks.length > 0" class="truncated-hint muted">
-          仅显示最近的内容（更早的记录仍在电脑上的会话文件里）
-        </p>
+        <div
+          v-if="props.task.historyTruncated && props.task.blocks.length > 0"
+          class="truncated-hint"
+        >
+          <p class="muted">仅显示最近的内容（更早的记录仍在电脑上的会话文件里）</p>
+          <button
+            class="load-older"
+            :disabled="!props.task.historyBeforeMs || props.task.historyMorePending"
+            @click="onLoadOlder"
+          >
+            {{ props.task.historyMorePending ? "正在载入…" : "⬆ 载入更早" }}
+          </button>
+        </div>
 
         <p v-if="props.task.blocks.length === 0" class="muted center">
           {{ emptyHint(props.task) }}
@@ -370,6 +406,24 @@ function send(): void {
 }
 .dh-dir { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-model { font-size: 11px; overflow-wrap: anywhere; }
+.truncated-hint {
+  margin: 18px 0 8px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.truncated-hint p { margin: 0 0 10px; }
+.load-older {
+  width: 100%;
+  padding: 9px;
+  font-size: 13px;
+  color: var(--fg-dim);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.load-older:hover:not(:disabled) { border-color: var(--accent); color: var(--fg); }
+.load-older:disabled { opacity: 0.55; cursor: default; }
 .chat-composer { display: flex; flex-direction: column; gap: 6px; }
 .composer-bar { display: flex; align-items: center; gap: 8px; }
 .composer-bar .spacer { flex: 1; }

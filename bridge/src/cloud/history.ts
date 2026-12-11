@@ -45,6 +45,8 @@ export interface HistoryOptions {
    * 用户看到的是整段会话而不是这次任务做了什么。
    */
   sinceMs?: number;
+  /** 分页游标：只返回该时间点**之前**的消息（"载入更早"用）。与 sinceMs 组合 = 取窗口 [sinceMs, beforeMs) */
+  beforeMs?: number;
 }
 
 export interface HistoryResult {
@@ -61,6 +63,12 @@ export interface HistoryResult {
   missing?: boolean;
   /** 命中条数上限，前面的内容被截断 */
   truncated?: boolean;
+  /**
+   * "载入更早"的游标：截断时 = 已返回最旧一条消息的时间。
+   * 下次请求带上它，bridge 就返回 [sinceMs, beforeMs) 之间的下一段。
+   * 不返回表示到头了（没有更早的内容），手机端据此隐藏按钮。
+   */
+  beforeMs?: number;
 }
 
 /**
@@ -154,6 +162,11 @@ export async function loadSessionHistory(
   if (!path || !existsSync(path)) return { blocks: [], missing: true };
 
   const blocks: HistoryBlock[] = [];
+  // 与 blocks 平行的消息时间戳：裁剪后用它做"载入更早"的游标。
+  // **必须与 blocks 同步裁剪**，否则游标会指向整个文件的第一条（实测踩过）
+  const blockTimes: number[] = [];
+  // 整个文件里最早一条消息的时间：游标到达这里就停，不能再往前
+  let firstTs = Number.POSITIVE_INFINITY;
   let truncated = false;
   // 后出现的覆盖先出现的：一个会话可能中途换过模型，展示"最近一次用过的"
   let model: string | undefined;
@@ -181,18 +194,28 @@ export async function loadSessionHistory(
           return;
         }
         if (entry.type !== "message") return;
+        const rawTs = Date.parse(String(entry.timestamp ?? ""));
+        const tsOk = Number.isFinite(rawTs);
         // 按任务起始时间裁剪（留 2s 容差：任务记录时间与首条消息写入时间有抖动）
-        if (opts.sinceMs && opts.sinceMs > 0) {
-          const ts = Date.parse(String(entry.timestamp ?? ""));
-          if (Number.isFinite(ts) && ts < opts.sinceMs - 2000) return;
-        }
+        if (opts.sinceMs && opts.sinceMs > 0 && tsOk && rawTs < opts.sinceMs - 2000) return;
+        // 分页游标：只取 beforeMs 之前的消息。
+        // **用 >= 排除游标消息本身**：它的所有 block 已在上一页发过（游标就是它的
+        // 时间戳，它是上一页最旧一条，不可能被截断），再用 > 会把它重复送一遍
+        //（实测：同一 toolCall 跨页出现两次）。
+        if (opts.beforeMs && opts.beforeMs > 0 && tsOk && rawTs >= opts.beforeMs) return;
+        const ts = tsOk ? rawTs : 0;
+        if (ts > 0) firstTs = Math.min(firstTs, ts);
+        const push = (b: HistoryBlock): void => {
+          blocks.push(b);
+          blockTimes.push(ts);
+        };
         const message = entry.message as Record<string, unknown> | undefined;
         if (!message) return;
         const role = String(message.role ?? "");
 
         if (role === "user") {
           const text = textOf(message.content).trim();
-          if (text) blocks.push({ kind: "user", text });
+          if (text) push({ kind: "user", text });
           // 用户发的截图：content 里是 image 块，同样受历史帧上限约束
           const content = message.content;
           if (Array.isArray(content)) {
@@ -200,7 +223,7 @@ export async function loadSessionHistory(
               if (typeof raw !== "object" || raw === null) continue;
               const img = raw as { type?: unknown; data?: unknown; mimeType?: unknown };
               if (img.type === "image" && typeof img.data === "string" && img.data.length <= HISTORY_IMAGE_B64_LIMIT) {
-                blocks.push({ kind: "image", data: img.data, mimeType: typeof img.mimeType === "string" ? img.mimeType : "image/png" });
+                push({ kind: "image", data: img.data, mimeType: typeof img.mimeType === "string" ? img.mimeType : "image/png" });
               }
             }
           }
@@ -214,15 +237,15 @@ export async function loadSessionHistory(
             if (typeof rawBlock !== "object" || rawBlock === null) continue;
             const block = rawBlock as { type?: string; text?: string; id?: string; name?: string; input?: unknown };
             if (block.type === "text" && block.text) {
-              blocks.push({ kind: "text", text: block.text });
+              push({ kind: "text", text: block.text });
             } else if (block.type === "thinking" && block.text) {
-              blocks.push({ kind: "thinking", text: block.text });
+              push({ kind: "thinking", text: block.text });
             } else if (block.type === "image" && typeof (block as { data?: unknown }).data === "string") {
               // 会话文件里图片是内联 base64。历史走 HTTP POST，同样有帧上限：
               // 大图不回放（live 流里它已经变成 blob 引用了，磁盘上的原件只供本地看）
               const img = block as { data: string; mimeType?: string };
               if (img.data.length <= HISTORY_IMAGE_B64_LIMIT) {
-                blocks.push({ kind: "image", data: img.data, mimeType: img.mimeType ?? "image/png" });
+                push({ kind: "image", data: img.data, mimeType: img.mimeType ?? "image/png" });
               }
             } else if ((block.type === "toolCall" || block.type === "tool_call") && block.id) {
               const toolBlock: HistoryBlock = {
@@ -236,7 +259,7 @@ export async function loadSessionHistory(
                 // 历史里的调用都已经结束了：显式标记，别让 UI 显示"运行中"
                 done: true,
               };
-              blocks.push(toolBlock);
+              push(toolBlock);
               byToolCall.set(block.id, toolBlock);
             }
           }
@@ -255,7 +278,7 @@ export async function loadSessionHistory(
             target.resultText = resultText;
             target.isError = Boolean(message.isError);
           } else {
-            blocks.push({
+            push({
               kind: "tool",
               toolCallId: id,
               toolName: String(message.toolName ?? "tool"),
@@ -282,7 +305,9 @@ export async function loadSessionHistory(
 
   if (blocks.length > MAX_BLOCKS) {
     truncated = true;
-    blocks.splice(0, blocks.length - MAX_BLOCKS);
+    const drop = blocks.length - MAX_BLOCKS;
+    blocks.splice(0, drop);
+    blockTimes.splice(0, drop);
   }
   // 块数达标但单块很大（例如超长 diff/日志）时继续从头部裁，宁可少显示也不爆帧
   let bytes = 0;
@@ -291,11 +316,30 @@ export async function loadSessionHistory(
     if (bytes > MAX_BYTES) {
       truncated = true;
       blocks.splice(0, i + 1);
+      blockTimes.splice(0, i + 1);
       break;
     }
   }
   const result: HistoryResult = { blocks };
   if (truncated) result.truncated = true;
+  // 游标 = 已返回最旧一条 block 的消息时间，下次 [sinceMs, beforeMs) 继续往前。
+  // 两个停止条件：
+  //   a. 没截断 → 已经拿到全部
+  //   b. 游标已到达会话第一条消息 → 没有更早的了（否则手机端会多按一次「载入更早」
+  //      只得到 0~1 条，实测踩过）
+  // 边界情况：最旧一条消息恰好被拦腰截断（单条消息 > 上限）时，它的前半段会被
+  // 下一次整体排除——宁可丢半条也不重复，600 块/1.2MB 远超单条消息常态。
+  if (!truncated || blockTimes.length === 0) {
+    // 无游标
+  } else {
+    // 走到这里 blockTimes.length > 0 已确认
+    const cursor = blockTimes[0] as number;
+    if (cursor <= firstTs) {
+      // 到头了，不再给游标
+    } else {
+      result.beforeMs = cursor;
+    }
+  }
   const effective = modelInWindow ?? model;
   if (effective) result.model = effective;
   return result;

@@ -316,6 +316,7 @@ async function handleAnswer(
         :error="actionError"
         @back="go('#/')"
         @menu="drawerOpen = true"
+        @loadOlder="run(() => actions.loadOlderHistory(activeTaskId!))"
         @steer="(text, mode, model) => run(() => actions.steerTask(activeTaskId!, text, mode, model))"
         @recreate="handleRecreate"
         @cancel="run(() => actions.cancelTask(activeTaskId!))"

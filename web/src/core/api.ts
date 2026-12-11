@@ -227,8 +227,9 @@ export class ApiClient {
     return this.#json("POST", `/api/task/focus?pairId=${encodeURIComponent(pairId)}`, { kind: "bearer", token: pairToken }, { taskId });
   }
 
-  history(pairToken: string, pairId: string, taskId: string, revision?: string): Promise<{ status: string }> {
-    return this.#json("POST", `/api/history?pairId=${encodeURIComponent(pairId)}`, { kind: "bearer", token: pairToken }, { taskId, revision });
+  history(pairToken: string, pairId: string, taskId: string, revision?: string, beforeMs?: number): Promise<{ status: string }> {
+    // beforeMs = "载入更早"游标：上一次 history.data 返回的 beforeMs
+    return this.#json("POST", `/api/history?pairId=${encodeURIComponent(pairId)}`, { kind: "bearer", token: pairToken }, { taskId, revision, beforeMs });
   }
 
   respondUi(
