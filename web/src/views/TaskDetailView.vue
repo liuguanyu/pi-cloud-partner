@@ -183,17 +183,13 @@ onMounted(async () => {
   scrollToBottom();
 });
 
-/** working… 的点数：1→6→1 往复循环（任务运行中时驱动，结束即停） */
+/** working 的点数：1→2→…→6→1 循环（到 6 直接跳回 1），任务运行中时驱动，结束即停 */
 let dotTimer: number | undefined;
 const dotCount = ref(1);
-const workingText = computed(() => "working" + ".".repeat(dotCount.value));
 function startDots() {
   if (dotTimer !== undefined) return;
-  let dir = 1;
   dotTimer = window.setInterval(() => {
-    let n = dotCount.value + dir;
-    if (n > 6 || n < 1) dir = -dir;
-    else dotCount.value = n;
+    dotCount.value = (dotCount.value % 6) + 1;
   }, 220);
 }
 function stopDots() {
@@ -394,9 +390,11 @@ function resend(block: UserBlock) {
         @keydown.enter.exact="event => { if (!event.isComposing && !touch) { event.preventDefault(); send(); } }"
       />
       <!-- 运行中指示：legend 风格压在输入框上边框上，闪烁圆点与文字同行（右边距一个字宽） -->
-      <div v-if="!terminal && props.task" class="working" role="status" :aria-label="workingText">
+      <div v-if="!terminal && props.task" class="working" role="status" aria-label="任务运行中">
         <span class="working-dot" />
-        <span class="working-text">{{ workingText }}</span>
+        <span class="working-text">working<span class="dots">
+          <i v-for="n in 6" :key="n" class="d" :class="{ on: n <= dotCount }">.</i>
+        </span></span>
       </div>
       </div>
       <p class="model-hint muted" v-if="nextModel && resumable">下次发送时切换到 {{ nextModel }}</p>
@@ -466,12 +464,16 @@ footer .attach { padding:0; width:36px; height:40px; font-size:20px; }
 .working {
   position: absolute; left: 14px; top: 0;
   transform: translateY(-50%);
-  display: flex; align-items: center; gap: 1em;
+  display: flex; align-items: center;
   padding: 0 8px; background: var(--bg-soft);
   color: var(--fg-dim);
   font-size: 12px; line-height: 1.2;
   pointer-events: none;
 }
+/* 点数区固定占 6 个点的宽，不随个数变化拖动文字 */
+.dots { display: inline-flex; }
+.dots .d { width: 0.3em; text-align: left; visibility: hidden; }
+.dots .d.on { visibility: visible; }
 .working-dot {
   flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%;
   background: var(--accent);
