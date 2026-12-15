@@ -5,7 +5,7 @@
  * 这里的输入框语义 = **steer / follow_up**（继续这个任务），
  * 与列表页的「新任务」是两件事，见 protocol/control.md §5。
  */
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useDraft } from "../composables/useDraft.ts";
 import type { BlobRef, TaskInput } from "../core/api.ts";
 import type { UserBlock } from "../core/store.ts";
@@ -182,6 +182,28 @@ onMounted(async () => {
   await nextTick();
   scrollToBottom();
 });
+
+/** working… 的点数：1→6→1 往复循环（任务运行中时驱动，结束即停） */
+let dotTimer: number | undefined;
+const dotCount = ref(1);
+const workingText = computed(() => "working" + ".".repeat(dotCount.value));
+function startDots() {
+  if (dotTimer !== undefined) return;
+  let dir = 1;
+  dotTimer = window.setInterval(() => {
+    let n = dotCount.value + dir;
+    if (n > 6 || n < 1) dir = -dir;
+    else dotCount.value = n;
+  }, 220);
+}
+function stopDots() {
+  if (dotTimer === undefined) return;
+  window.clearInterval(dotTimer);
+  dotTimer = undefined;
+  dotCount.value = 1;
+}
+watch(() => !terminal.value && !!props.task, on => on ? startDots() : stopDots(), { immediate: true });
+onBeforeUnmount(stopDots);
 
 /**
  * 空内容时的文案。
@@ -371,12 +393,11 @@ function resend(block: UserBlock) {
         "
         @keydown.enter.exact="event => { if (!event.isComposing && !touch) { event.preventDefault(); send(); } }"
       />
-      <!-- 运行中指示：working… 像 legend 一样压在输入框上边框上，
-           闪烁圆点悬在输入框上方 ~8px -->
-      <template v-if="!terminal && props.task" role="status" aria-label="任务运行中">
-        <span class="working-text">working…</span>
+      <!-- 运行中指示：legend 风格压在输入框上边框上，闪烁圆点与文字同行（右边距一个字宽） -->
+      <div v-if="!terminal && props.task" class="working" role="status" :aria-label="workingText">
         <span class="working-dot" />
-      </template>
+        <span class="working-text">{{ workingText }}</span>
+      </div>
       </div>
       <p class="model-hint muted" v-if="nextModel && resumable">下次发送时切换到 {{ nextModel }}</p>
       <p class="model-hint muted" v-else-if="!terminal">本轮结束后可切换模型</p>
@@ -440,21 +461,21 @@ footer .attach { padding:0; width:36px; height:40px; font-size:20px; }
 .composer-dock { position: relative; flex: 0 0 auto; }
 .model-hint { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 .input-wrap { position: relative; flex: 1 1 0; min-width: 0; }
-/* 运行中指示：working… 压在输入框上边框上（legend 风格，背景盖住边框），
-   闪烁圆点悬在输入框上方 ~8px */
-.working-text {
+/* 运行中指示：legend 风格压在输入框上边框上，圆点与文字同行。
+   背景与线两侧同色（footer 与输入框都是 --bg-soft）→ 线断开但无可见色块 */
+.working {
   position: absolute; left: 14px; top: 0;
   transform: translateY(-50%);
-  padding: 2px 8px; background: var(--bg);
-  font-size: 12px; line-height: 1.2; color: var(--fg-dim);
+  display: flex; align-items: center; gap: 1em;
+  padding: 0 8px; background: var(--bg-soft);
+  color: var(--fg-dim);
+  font-size: 12px; line-height: 1.2;
   pointer-events: none;
 }
 .working-dot {
-  position: absolute; left: 22px; top: -8px;
-  width: 7px; height: 7px; border-radius: 50%;
+  flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%;
   background: var(--accent);
   animation: working-pulse 1.2s ease-in-out infinite;
-  pointer-events: none;
 }
 @keyframes working-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.7); } }
 .timeline {
