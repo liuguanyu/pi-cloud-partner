@@ -355,6 +355,7 @@ function resend(block: UserBlock) {
         </div>
       </div>
       <div v-if="draft.warning" class="error">{{draft.warning}}</div>
+      <div class="input-wrap">
       <textarea
         ref="textarea"
         v-model="draft.text"
@@ -370,6 +371,13 @@ function resend(block: UserBlock) {
         "
         @keydown.enter.exact="event => { if (!event.isComposing && !touch) { event.preventDefault(); send(); } }"
       />
+      <!-- 运行中指示：working… 像 legend 一样压在输入框上边框上，
+           闪烁圆点悬在输入框上方 ~8px -->
+      <template v-if="!terminal && props.task" role="status" aria-label="任务运行中">
+        <span class="working-text">working…</span>
+        <span class="working-dot" />
+      </template>
+      </div>
       <p class="model-hint muted" v-if="nextModel && resumable">下次发送时切换到 {{ nextModel }}</p>
       <p class="model-hint muted" v-else-if="!terminal">本轮结束后可切换模型</p>
       <div class="composer-bar">
@@ -392,11 +400,6 @@ function resend(block: UserBlock) {
           title="重新获取模型列表"
           @click="emit('refreshModels')"
         >⟳</button>
-
-        <!-- 运行中状态：与 pi/Claude 一致，输入栏里给一个齐眉的 working… -->
-        <div v-if="!terminal && props.task" class="working" role="status">
-          <span class="working-dot" />working…
-        </div>
 
         <button type="button" class="attach" aria-label="添加图片或文件" @click="filePicker?.click()">＋</button>
         <button
@@ -436,8 +439,23 @@ function resend(block: UserBlock) {
 footer .attach { padding:0; width:36px; height:40px; font-size:20px; }
 .composer-dock { position: relative; flex: 0 0 auto; }
 .model-hint { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
-.working { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; color: var(--fg-dim); }
-.working-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: working-pulse 1.2s ease-in-out infinite; }
+.input-wrap { position: relative; flex: 1 1 0; min-width: 0; }
+/* 运行中指示：working… 压在输入框上边框上（legend 风格，背景盖住边框），
+   闪烁圆点悬在输入框上方 ~8px */
+.working-text {
+  position: absolute; left: 14px; top: 0;
+  transform: translateY(-50%);
+  padding: 2px 8px; background: var(--bg);
+  font-size: 12px; line-height: 1.2; color: var(--fg-dim);
+  pointer-events: none;
+}
+.working-dot {
+  position: absolute; left: 22px; top: -8px;
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent);
+  animation: working-pulse 1.2s ease-in-out infinite;
+  pointer-events: none;
+}
 @keyframes working-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.7); } }
 .timeline {
   min-height: 0;
@@ -492,6 +510,7 @@ footer .attach { padding:0; width:36px; height:40px; font-size:20px; }
 }
 .stop {
   flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
   border: 1px solid var(--line); background: var(--bg-soft); color: var(--fg);
   font-size: 16px; line-height: 1;
 }
