@@ -11,7 +11,7 @@
  * 为什么文件不内联进 prompt：pi 的 prompt 只接受文本与图片；二进制塞进去要么
  * 被截断，要么撑爆帧。落盘 + 给路径是唯一稳妥的做法。
  */
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, lstat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export interface BlobRef {
@@ -30,6 +30,7 @@ export interface MaterializeOptions {
   workspace: string;
   /** 单个附件上限，避免把内存打满 */
   maxBytes?: number;
+  strict?: boolean;
   log?: (msg: string, data?: Record<string, unknown>) => void;
 }
 
@@ -63,19 +64,22 @@ export async function materializeBlobs(
 
   for (let i = 0; i < blobs.length; i += 1) {
     const blob = blobs[i];
-    if (!blob?.blobId) continue;
+    if (!/^b_[0-9a-f]{32}$/.test(blob?.blobId ?? "") || !blob) throw new Error("附件 ID 无效");
 
     let response: Response;
     try {
-      response = await fetch(`${opts.baseUrl}/blob/${encodeURI(blob.blobId)}`, {
+      response = await fetch(`${opts.baseUrl}/blob/${blob.blobId.slice(2)}`, {
+        signal: AbortSignal.timeout(30_000), redirect: "error",
         headers: { Authorization: `Device ${opts.deviceToken}` },
       });
     } catch (error) {
+      if (opts.strict) throw new Error("下载附件时网络异常");
       opts.log?.("附件下载失败（网络）", { blobId: blob.blobId, error: String(error) });
       notes.push(`（附件 ${blob.name ?? blob.blobId} 下载失败）`);
       continue;
     }
     if (!response.ok) {
+      if (opts.strict) throw new Error("附件下载失败");
       opts.log?.("附件下载失败", { blobId: blob.blobId, status: response.status });
       notes.push(`（附件 ${blob.name ?? blob.blobId} 下载失败：HTTP ${response.status}）`);
       continue;
@@ -83,6 +87,7 @@ export async function materializeBlobs(
 
     const buf = Buffer.from(await response.arrayBuffer());
     if (buf.byteLength > maxBytes) {
+      if (opts.strict) throw new Error("附件超过大小限制");
       opts.log?.("附件过大，已跳过", { blobId: blob.blobId, bytes: buf.byteLength });
       notes.push(`（附件 ${blob.name ?? blob.blobId} 超过 ${Math.round(maxBytes / 1048576)}MB，已跳过）`);
       continue;
@@ -98,10 +103,11 @@ export async function materializeBlobs(
     if (!uploadDir) {
       uploadDir = join(opts.workspace, UPLOAD_DIR);
       await mkdir(uploadDir, { recursive: true });
+      if (!(await lstat(uploadDir)).isDirectory()) throw new Error("上传目录不可用");
     }
-    const target = join(uploadDir, safeName(blob.name, i));
-    await writeFile(target, buf);
-    notes.push(`- ${UPLOAD_DIR}/${safeName(blob.name, i)}（原始文件名 ${blob.name ?? "未命名"}，${formatBytes(buf.byteLength)}）`);
+    const name = crypto.randomUUID() + "-" + safeName(blob.name, i).slice(-160);
+    await writeFile(join(uploadDir, name), buf, { flag: "wx", mode: 0o600 });
+    notes.push(`- ${UPLOAD_DIR}/${name}（原始文件名 ${blob.name ?? "未命名"}，${formatBytes(buf.byteLength)}）`);
   }
 
   if (notes.length > 0) {

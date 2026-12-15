@@ -330,8 +330,9 @@ func (h *Hub) Subscribe(pairID model.ID) (<-chan Frame, func()) {
 // 已经被挤掉了。不告诉客户端的话，手机上就是一段静默的空白（实测：SSE 断
 // 40~60 秒就够抷掉 1000 条 delta 帧）。
 type ResumeResult struct {
-	Frames []Frame
-	Gap    bool
+	Through int64 // 与回放快照在同一把锁下取得，用于过滤订阅队列中的重叠帧
+	Frames  []Frame
+	Gap     bool
 }
 
 func (h *Hub) Resume(pairID model.ID, cursors map[string]int64) ResumeResult {
@@ -345,7 +346,7 @@ func (h *Hub) Resume(pairID model.ID, cursors map[string]int64) ResumeResult {
 		// 没有游标（首次打开 / 换了设备）：回放整个 ring。
 		// 之前只给最近 50 条，会把一条消息从中间截断 ——
 		// 表现为 markdown 里出现未闭合的 ** 与孤立的代码块。
-		return ResumeResult{Frames: append([]Frame(nil), ps.ring...)}
+		return ResumeResult{Through: ps.seq, Frames: append([]Frame(nil), ps.ring...)}
 	}
 
 	var gap bool
@@ -372,7 +373,7 @@ func (h *Hub) Resume(pairID model.ID, cursors map[string]int64) ResumeResult {
 			out = append(out, f)
 		}
 	}
-	return ResumeResult{Frames: out, Gap: gap}
+	return ResumeResult{Through: ps.seq, Frames: out, Gap: gap}
 }
 
 // LastSeq 返回该 pair 当前最新 seq（用于诊断与健康检查）。

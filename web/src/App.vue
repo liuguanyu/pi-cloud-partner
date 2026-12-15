@@ -8,6 +8,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { bootstrap, useBridge } from "./composables/useBridge.ts";
 import PairingView from "./views/PairingView.vue";
+import ConnectionDialog from "./components/ConnectionDialog.vue";
 import TaskListView from "./views/TaskListView.vue";
 import TaskDetailView from "./views/TaskDetailView.vue";
 import DeviceView from "./views/DeviceView.vue";
@@ -28,6 +29,7 @@ const deviceMode = ref(isLoopback && (location.hash === "#/device" || location.p
 const drawerDisabled = computed(() => deviceMode.value);
 
 const { state, actions } = useBridge();
+const connectionOpen = ref(false);
 
 const route = ref<string>(location.hash || "#/");
 /** 任务列表组件的引用：上传结果需要回填到它的附件列表 */
@@ -103,35 +105,22 @@ watch(
   { immediate: true },
 );
 
-// 详情页打开后，如果本地内容不完整就去磁盘拉一次历史。
-// 判据用「blocks 为空」而不是「任务已结束」：云端重启会清空 ring，
-// 进行中的任务同样会变成"本地什么都没有"，此时更应该显示磁盘上的真实进度。
+// 等任务摘要到齐再拉取。交接任务进入详情或结束时检查文件指纹。
 watch(
-  () => activeTaskId.value,
-  (taskId) => {
-    if (!taskId) return;
-    const task = state.value.view.byId[taskId];
-    if (!task || task.historyLoaded || task.blocks.length > 0) return;
-    void run(() => actions.loadHistory(taskId));
+  () => {
+    const task = activeTask.value;
+    return task ? [task.taskId, task.status, !!task.handoff].join("|") : "";
+  },
+  () => {
+    const task = activeTask.value;
+    if (!task) return;
+    if (task.handoff) {
+      if (isTerminal(task.status)) void run(() => actions.loadHistory(task.taskId, true));
+    } else if (!task.historyLoaded && !task.blocks.length) {
+      void run(() => actions.loadHistory(task.taskId));
+    }
   },
   { immediate: true },
-);
-
-// 交接来的会话：Mac 那边可能又继续聊了。打开详情时主动拉一次最新历史；
-// bridge 会用会话文件指纹比对，没变化就不回包，所以重复调用很便宜。
-watch(
-  // 用字符串做 key：数组字面量每次求值都是新引用，会让 watch 在每次 store
-  // 更新时都触发（实测 4 秒内重读 4 次历史）
-  () => {
-    const task = activeTask.value;
-    return task ? `${task.taskId}|${task.status}|${task.handoff ? 1 : 0}` : "";
-  },
-  () => {
-    const task = activeTask.value;
-    if (!task?.handoff) return;
-    if (!isTerminal(task.status)) return;
-    void run(() => actions.loadHistory(task.taskId, true));
-  },
 );
 
 // SSE 回放补不全（断线太久，中间帧被 ring 挤掉）：直接重拉当前任务的历史。
@@ -287,11 +276,11 @@ async function handleAnswer(
       <section v-if="!activeTaskId" class="landing">
         <div class="landing-head" :class="{ hidden: drawerOpen }">
           <button class="menu" aria-label="任务列表" @click="drawerOpen = true">☰</button>
-          <div class="brand">
+          <button class="brand" aria-label="连接与通知" @click="connectionOpen = true">
             <span class="dot" :data-on="state.view.bridgeOnline ? 'true' : 'false'" />
             <strong>pi</strong>
-            <span class="muted sse">{{ sseLabel }}</span>
-          </div>
+            <span class="muted sse">{{ state.view.bridgeOnline ? sseLabel : "电脑离线" }}</span>
+          </button>
           <button class="ghost" @click="confirmUnpair">断开</button>
         </div>
         <div class="landing-inner">
@@ -306,6 +295,7 @@ async function handleAnswer(
         </div>
       </section>
 
+      <ConnectionDialog v-if="connectionOpen" :task-id="activeTaskId ?? undefined" @close="connectionOpen = false" />
       <TaskDetailView
         v-if="activeTaskId"
         :task="activeTask"
@@ -316,8 +306,12 @@ async function handleAnswer(
         :error="actionError"
         @back="go('#/')"
         @menu="drawerOpen = true"
+        :connected="state.sseStatus === 'online' && state.view.bridgeOnline"
+        @connection="connectionOpen=true"
         @loadOlder="run(() => actions.loadOlderHistory(activeTaskId!))"
-        @steer="(text, mode, model) => run(() => actions.steerTask(activeTaskId!, text, mode, model))"
+        @steer="input => actions.steerTask(activeTaskId!, input)"
+        :upload="actions.upload"
+        :pair-id="state.credentials.pairId"
         @recreate="handleRecreate"
         @cancel="run(() => actions.cancelTask(activeTaskId!))"
         @answer="handleAnswer"
@@ -334,7 +328,10 @@ async function handleAnswer(
   border: 1px solid var(--line); border-radius: var(--radius);
   background: var(--bg-soft); font-size: 16px; line-height: 1;
 }
-.app { display: flex; flex-direction: column; height: 100%; position: relative; }
+.app {
+  display: flex; flex-direction: column; height: 100%; position: relative;
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
 
 /* ── 侧滑抽屉：从左推出，盖住主区域 ── */
 .drawer {
@@ -386,29 +383,20 @@ async function handleAnswer(
   display: flex;
   flex-direction: column;
   align-items: center;
+  width: 100%;
+  overflow-y: auto;
   justify-content: center;
+  justify-content: safe center;
   padding: 24px;
   text-align: center;
 }
-.landing-inner { text-align: center; max-width: 320px; }
 .landing-mark { font-size: 34px; font-weight: 700; margin: 0 0 6px; letter-spacing: 0.02em; }
 .landing-sub { font-size: 14px; margin: 0 0 26px; }
 .landing-new { padding: 13px 30px; border-radius: 999px; font-size: 15px; }
 .landing-hint { font-size: 12px; margin: 18px 0 0; }
 
-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg);
-  position: sticky;
-  top: 0;
-  z-index: 20;
-}
-header .brand { display: flex; align-items: center; gap: 8px; flex: 1; }
-header .sse { font-size: 12px; }
+.landing-head .brand { padding:6px 0; background:none; border:0; display: flex; align-items: center; gap: 8px; flex: 1; }
+.landing-head .sse { font-size: 12px; }
 .back, .ghost {
   background: transparent;
   border: 1px solid var(--line);

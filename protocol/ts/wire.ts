@@ -175,6 +175,8 @@ export interface HistoryGetPayload {
 
 /** history.data 载荷：扁平 block 列表，与 web 的 TaskView.blocks 同构 */
 export interface HistoryDataPayload {
+  /** 回显本页请求游标，识别 SSE 重放和迟到响应。 */
+  requestedBeforeMs?: number;
   taskId: string;
   handoff?: boolean;
   revision?: string;

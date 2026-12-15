@@ -50,6 +50,7 @@ type Config struct {
 }
 
 type Server struct {
+	push    *pushService
 	cfg     Config
 	mux     *http.ServeMux
 	limiter *rateLimiter
@@ -79,6 +80,13 @@ func New(cfg Config) *Server {
 		bootID:     hex.EncodeToString(boot),
 		blobDir:    cfg.BlobDir,
 		blobSecret: cfg.BlobSecret,
+	}
+	if cfg.BlobDir != "" {
+		var err error
+		s.push, err = openPush(cfg.BlobDir)
+		if err != nil {
+			cfg.Log.Warn("Web Push 初始化失败", "err", err)
+		}
 	}
 	s.routes()
 	return s
@@ -110,6 +118,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/tasks", s.handleTaskList)
 	s.mux.HandleFunc("GET /api/workspaces", s.handleWorkspaces)
 	s.mux.HandleFunc("POST /api/history", s.handleHistory)
+	s.mux.HandleFunc("GET /api/connection", s.handleConnection)
+	s.mux.HandleFunc("POST /api/push", s.handlePush)
 	s.mux.HandleFunc("POST /api/control", s.handleControl)
 	s.mux.HandleFunc("POST /api/ui/respond", s.handleUIRespond)
 

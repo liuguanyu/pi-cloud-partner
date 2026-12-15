@@ -78,6 +78,14 @@ export interface BlobRef {
   mimeType?: string;
 }
 
+export interface TaskInput {
+  messageId: string;
+  text: string;
+  mode: "steer" | "follow_up";
+  model?: string;
+  blobs?: BlobRef[];
+}
+
 export interface UploadResult extends BlobRef {
   bytes: number;
   url?: string;
@@ -139,9 +147,27 @@ export class ApiClient {
   // ── 任务 ──────────────────────────────────────────────────
 
   /** 上传附件（multipart）。大对象走这里，不进事件流。 */
-  async uploadBlob(pairToken: string, pairId: string, file: File): Promise<UploadResult> {
+  async uploadBlob(pairToken: string, pairId: string, file: File, progress?: (n: number) => void): Promise<UploadResult> {
     const form = new FormData();
     form.append("file", file, file.name);
+    if (progress) {
+      return new Promise<UploadResult>((resolve,reject) => {
+        const req = new XMLHttpRequest();
+        req.open("POST", this.#base + "/api/blob?pairId=" + encodeURIComponent(pairId));
+        req.setRequestHeader("Authorization", "Bearer " + pairToken);
+        req.timeout = 120_000;
+        req.responseType = "json";
+        req.upload.onprogress = event => {
+          if (event.lengthComputable) progress(Math.min(99, Math.round(event.loaded * 100 / event.total)));
+        };
+        req.onerror = req.ontimeout = req.onabort = () => reject(new Error("上传中断，请重试"));
+        req.onload = () => {
+          if (req.status >= 200 && req.status < 300 && req.response?.blobId) resolve(req.response);
+          else reject(new Error(req.response?.message || "上传失败"));
+        };
+        req.send(form);
+      });
+    }
     const response = await fetch(`${this.#base}/api/blob?pairId=${encodeURIComponent(pairId)}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${pairToken}` },
@@ -198,20 +224,9 @@ export class ApiClient {
     return this.#json("POST", `/api/task/start?pairId=${encodeURIComponent(pairId)}`, { kind: "bearer", token: pairToken }, input);
   }
 
-  inputTask(
-    pairToken: string,
-    pairId: string,
-    taskId: string,
-    text: string,
-    mode: "steer" | "follow_up",
-    model?: string,
-  ): Promise<{ status: string }> {
-    return this.#json(
-      "POST",
-      `/api/task/${encodeURIComponent(taskId)}/input?pairId=${encodeURIComponent(pairId)}`,
-      { kind: "bearer", token: pairToken },
-      { text, mode, model },
-    );
+  inputTask(pairToken: string, pairId: string, taskId: string, input: TaskInput): Promise<{ status: string }> {
+    return this.#json("POST", "/api/task/" + encodeURIComponent(taskId) + "/input?pairId=" + encodeURIComponent(pairId),
+      { kind: "bearer", token: pairToken }, input);
   }
 
   cancelTask(pairToken: string, pairId: string, taskId: string): Promise<{ status: string }> {

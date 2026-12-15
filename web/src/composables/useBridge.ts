@@ -12,7 +12,7 @@ export interface BridgeApi {
   state: Ref<AppState>;
   actions: {
     claim(code: string, deviceName: string): Promise<void>;
-    upload(file: File): Promise<{ blobId: string; kind?: string; name?: string; mimeType?: string }>;
+    upload(file: File, progress?: (n: number) => void): Promise<{ blobId: string; kind?: string; name?: string; mimeType?: string }>;
     resolveBlobUrl(blobId: string, force?: boolean): Promise<string>;
     startTask(input: {
       prompt: string;
@@ -21,7 +21,7 @@ export interface BridgeApi {
       model?: string;
       blobs?: Array<{ blobId: string; kind?: string; name?: string; mimeType?: string }>;
     }): Promise<string>;
-    steerTask(taskId: string, text: string, mode?: "steer" | "follow_up", model?: string): Promise<void>;
+    steerTask(taskId: string, input: import("../core/api.ts").TaskInput): Promise<void>;
     cancelTask(taskId: string): Promise<void>;
     focusTask(taskId: string | null): Promise<void>;
     answer(approval: UiRequestPayload & { taskId: string }, decision: "approve" | "deny" | { value: unknown }): Promise<void>;
@@ -31,6 +31,7 @@ export interface BridgeApi {
     loadOlderHistory(taskId: string): Promise<void>;
     refreshModels(): Promise<void>;
     refreshWorkspaces(): Promise<void>;
+    resync(taskId?: string): Promise<void>;
     refresh(): Promise<void>;
   };
 }
@@ -65,10 +66,10 @@ export function useBridge(): BridgeApi {
     state,
     actions: {
       claim: (code, deviceName) => app.claim(code, deviceName),
-      upload: (file) => app.upload(file),
+      upload: (file, progress) => app.upload(file, progress),
       resolveBlobUrl: (blobId, force) => app.resolveBlobUrl(blobId, force),
       startTask: (input) => app.startTask(input),
-      steerTask: (taskId, text, mode, model) => app.steerTask(taskId, text, mode, model),
+      steerTask: (taskId, input) => app.steerTask(taskId, input),
       cancelTask: (taskId) => app.cancelTask(taskId),
       focusTask: (taskId) => app.focusTask(taskId),
       answer: (approval, decision) => app.answerApproval(approval, decision),
@@ -78,6 +79,7 @@ export function useBridge(): BridgeApi {
       loadOlderHistory: (taskId) => app.loadOlderHistory(taskId),
       refreshModels: () => app.refreshModels(),
       refreshWorkspaces: () => app.refreshWorkspaces(),
+      resync: (id) => app.resync(id),
       refresh: () => app.refresh(),
     },
   };

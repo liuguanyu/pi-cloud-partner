@@ -231,6 +231,10 @@ export async function loadSessionHistory(
         }
 
         if (role === "assistant") {
+          // 续接时 pi 可能通过启动参数切换模型，实际回复也能确认使用的模型。
+          if (typeof message.provider === "string" && typeof message.model === "string" && message.model) {
+            modelInWindow = message.provider + "/" + message.model;
+          }
           const content = message.content;
           if (!Array.isArray(content)) return;
           for (const rawBlock of content) {

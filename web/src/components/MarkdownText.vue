@@ -50,6 +50,6 @@ const html = computed(() => renderMarkdown(props.text));
   border-left: 2px solid var(--line);
   color: var(--fg-dim);
 }
-.md :deep(table) { border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+.md :deep(table) { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
 .md :deep(th), .md :deep(td) { border: 1px solid var(--line); padding: 4px 8px; }
 </style>

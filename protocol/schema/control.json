@@ -61,6 +61,8 @@
         "taskId": { "type": "string" },
         "text": { "type": "string" },
         "model": { "type": "string", "description": "续聊时选择下一轮模型" },
+        "messageId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+        "blobs": { "type": "array", "maxItems": 6, "items": { "type": "object", "required": ["blobId"], "properties": { "blobId": { "type": "string", "pattern": "^b_[0-9a-f]{32}$" }, "name": { "type": "string" }, "kind": { "type": "string" }, "mimeType": { "type": "string" } } } },
         "previousModel": { "type": "string", "description": "任务上次使用的模型" },
         "workspace": { "type": "string" },
         "sessionId": { "type": "string" },

@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { CloudClient, type CloudStatus } from "./cloud/client.ts";
 import { loadConfig, loadCredentials, bridgeDir } from "./cloud/config.ts";
 import { Down, Up, envelope, type Envelope } from "./cloud/protocol.ts";
+import { InputReceipts } from "./cloud/receipts.ts";
 import { Runner, type TaskRequest } from "./cloud/runner.ts";
 import { startConsole, type ConsoleHandle } from "./local/console.ts";
 import { KeepAwake } from "./local/keepawake.ts";
@@ -104,6 +105,7 @@ async function main(): Promise<void> {
     log,
   });
 
+  const receipts = new InputReceipts(bridgeDir());
   const client = new CloudClient({
     url: cfg.serverUrl,
     deviceToken: creds.deviceToken,
@@ -207,35 +209,40 @@ async function main(): Promise<void> {
           sessionId?: string;
           model?: string;
           previousModel?: string;
+          messageId?: string;
+          blobs?: BlobRef[];
         };
         const taskId = payload.taskId ?? env.taskId ?? "";
         const mode = payload.mode === "follow_up" ? "follow_up" : "steer";
-        if (mode === "steer") {
-          const ok = runner.input(taskId, payload.text ?? "", "steer");
-          log("任务输入", { taskId, mode, ok });
-          return;
-        }
-        // follow_up：任务还在跑 → 插话；已结束 → 续接会话（复用/重建子进程）
-        const ok = !payload.model && runner.input(taskId, payload.text ?? "", "follow_up");
-        if (ok) {
-          log("任务输入", { taskId, mode, ok });
-          return;
-        }
-        runner
-          .followUp(taskId, payload.text ?? "", {
-            workspace: payload.workspace,
-            sessionId: payload.sessionId,
-            pairId: env.pairId,
-            model: payload.previousModel,
-          }, payload.model)
-          .then(() => log("follow_up 续接", { taskId }))
-          .catch((error) => {
-            log("follow_up 失败", { taskId, error: String(error) });
-            client.send(envelope(Up.piEvent, {
-              pairId: env.pairId, taskId,
-              payload: { type: "pcp_input_error", message: String(error), text: payload.text },
-            }));
-          });
+        const { messageId, blobs } = payload;
+        const report = (status: string, error?: string) => {
+          if (!messageId && !error) return;
+          client.send(envelope(Up.piEvent, {
+            pairId: env.pairId, taskId,
+            payload: messageId ? { type: "pcp_input_ack", messageId, status, error }
+              : { type: "pcp_input_error", message: error, text: payload.text },
+          }));
+        };
+        const send = async (dispatch: () => void) => {
+          let text = payload.text ?? "";
+          let images: unknown[] = [];
+          if (blobs?.length) {
+            const files = await materializeBlobs(blobs, {
+              baseUrl: base, deviceToken: creds.deviceToken, strict: true,
+              workspace: runner.inputWorkspace(taskId, payload.workspace), log,
+            });
+            text += files.notes.join("\n");
+            images = files.images;
+          }
+          if (!payload.model && await runner.input(taskId, text, mode, images, dispatch)) return;
+          if (mode === "steer") throw new Error("当前任务已结束，请改为续聊");
+          await runner.followUp(taskId, text, {
+            workspace: payload.workspace, sessionId: payload.sessionId,
+            pairId: env.pairId, model: payload.previousModel,
+          }, payload.model, images, dispatch);
+        };
+        if (messageId) await receipts.deliver(taskId, messageId, report, send);
+        else await send(() => {}).catch(error => report("failed", String(error)));
         return;
       }
 

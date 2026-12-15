@@ -218,6 +218,19 @@ func TestSweepOnlyIdleUnsubscribed(t *testing.T) {
 
 // 断线太久导致 ring 已经滚掉中间帧时，必须报告 Gap —— 否则手机只会看到一段
 // 静默空白（实测 SSE 断 40~60 秒就够挤爆 1000 条 delta 帧）。
+func TestReplayThroughMatchesLiveQueue(t *testing.T) {
+	h := hub.New()
+	pair := model.NewID()
+	ch, stop := h.Subscribe(pair)
+	defer stop()
+	first := h.Publish(pair, taskFrame("t_a"), protocol.Marshal)
+	snapshot := h.Resume(pair, nil)
+	second := h.Publish(pair, taskFrame("t_b"), protocol.Marshal)
+	if len(snapshot.Frames) != 1 || snapshot.Through != first.Envelope.Seq || (<-ch).Envelope.Seq > snapshot.Through || (<-ch).Envelope.Seq != second.Envelope.Seq || second.Envelope.Seq <= snapshot.Through {
+		t.Fatal("replay and live frames overlap or leave gap")
+	}
+}
+
 func TestResumeReportsGapWhenRingRolled(t *testing.T) {
 	h := hub.New()
 	pairID := model.NewID()

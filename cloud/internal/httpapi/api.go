@@ -30,7 +30,14 @@ type taskStartBody struct {
 	Title string            `json:"title"` // 可选：手机端显式命名
 }
 
+var messageIDRE = regexp.MustCompile("^[a-f0-9]{32}$")
+
 type taskInputBody struct {
+	MessageID string `json:"messageId"`
+	Blobs     []struct {
+		BlobID string `json:"blobId"`
+		Name   string `json:"name"`
+	} `json:"blobs"`
 	Text  string `json:"text"`
 	Mode  string `json:"mode"` // steer | follow_up
 	Model string `json:"model"`
@@ -179,10 +186,53 @@ func (s *Server) handleTaskInput(w http.ResponseWriter, r *http.Request) {
 		"mode":   mode,
 	}
 
+	if body.MessageID != "" {
+		if !messageIDRE.MatchString(body.MessageID) {
+			writeErr(w, 400, "bad_request", "消息 ID 无效")
+			return
+		}
+		payload["messageId"] = body.MessageID
+	}
+	if len(body.Blobs) > 6 {
+		writeErr(w, 400, "bad_request", "每条最多 6 个附件")
+		return
+	}
+	if len(body.Blobs) > 0 {
+		refs := make([]map[string]string, 0, len(body.Blobs))
+		var total int64
+		for _, ref := range body.Blobs {
+			id, err := protocol.ParseRef(ref.BlobID, "b")
+			if err != nil {
+				writeErr(w, 400, "bad_request", "附件 ID 无效")
+				return
+			}
+			blob, err := s.cfg.Store.BlobByID(r.Context(), id)
+			if err != nil {
+				s.fail(w, err)
+				return
+			}
+			owner, err := s.cfg.Store.PairByID(r.Context(), blob.PairID)
+			if err != nil || owner.DeviceID != pair.DeviceID {
+				writeErr(w, 403, "forbidden", "附件不属于当前设备")
+				return
+			}
+			total += blob.Bytes
+			if total > 32<<20 {
+				writeErr(w, 413, "too_large", "每条最多 32 MB")
+				return
+			}
+			name := ref.Name
+			if name == "" {
+				name = blob.Name
+			}
+			refs = append(refs, map[string]string{"blobId": protocol.RefBlob(id), "name": filepath.Base(name), "kind": blob.Kind, "mimeType": blob.Mime})
+		}
+		payload["blobs"] = refs
+	}
 	// follow_up 可能针对 bridge 重启前的老任务：它的 sessionId/workspace 只存在
 	// 云端（bridge 的内存表重启即失）。不带上，bridge 只能回 unknown_task，
 	// 表现为"点继续没反应"（实测踩过）。
-	if mode == "follow_up" {
+	if mode == "follow_up" || body.MessageID != "" || len(body.Blobs) > 0 {
 		id, err := protocol.ParseRef(taskRef, "t")
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "bad_request", "taskId 格式非法")
@@ -223,7 +273,7 @@ func (s *Server) handleTaskInput(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted", "messageId": body.MessageID})
 }
 
 func (s *Server) handleTaskCancel(w http.ResponseWriter, r *http.Request) {

@@ -28,11 +28,13 @@ export type TaskStatus =
   | "cancelled"
   | string;
 
+export type Delivery = "sending" | "cloud" | "received" | "accepted" | "failed" | "unknown";
+export type UserBlock = { kind: "user"; text: string; optimistic?: boolean; input?: import("./api.ts").TaskInput; delivery?: Delivery; error?: string };
 export type Block =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
   | { kind: "tool"; toolCallId: string; toolName: string; argsText: string; resultText?: string; isError?: boolean; durationMs?: number; done: boolean }
-  | { kind: "user"; text: string; optimistic?: boolean }
+  | UserBlock
   | { kind: "image"; data: string; mimeType: string }
   | { kind: "blobImage"; blobId: string; mimeType?: string; name?: string }
   | { kind: "file"; blobId: string; name: string; mimeType?: string; bytes?: number; note?: string };
@@ -70,6 +72,8 @@ export interface TaskView {
   historyBeforeMs?: number;
   /** 正在翻"更早一页"（防连点） */
   historyMorePending?: boolean;
+  /** 维持已有消息的 Vue key，避免前插历史时展开状态错位。 */
+  prependedCount?: number;
   /** 最近一次采纳的 history.data 帧的生成时间（bridge 侧 unix ms）；用于丢弃 SSE 重放的旧帧 */
   lastHistoryFrameAt?: number;
   /** 排队被挂起的原因（例如 terminal_busy：终端正在使用该目录） */
@@ -114,6 +118,10 @@ const EMPTY_VIEW: AppView = {
   updatedAt: 0,
 };
 
+function matchesInput(original: string, actual: string): boolean {
+  return actual === original || actual.startsWith(original + "\n\n用户上传了以下附件，可直接用工具查看：");
+}
+
 export class TaskStore {
   #tasks = new Map<string, MutableTask>();
   #approvals = new Map<string, ApprovalRequest>();
@@ -147,6 +155,7 @@ export class TaskStore {
   }
 
   reset(): void {
+    for (const task of this.#tasks.values()) clearTimeout(task.historyMorePendingTimer);
     this.#tasks.clear();
     this.#approvals.clear();
     this.#capacity = undefined;
@@ -163,33 +172,28 @@ export class TaskStore {
    */
   resetHistory(): void {
     for (const task of this.#tasks.values()) {
+      clearTimeout(task.historyMorePendingTimer);
+      task.historyMorePending = false;
       task.historyLoaded = false;
       task.historyRevision = undefined;
     }
     this.#touch(true);
   }
 
-  /**
-   * 整页重拉（初次加载 / refresh）前调用：清掉分页游标，
-   * 这样 #applyHistory 才知道响应是「整页」而不是「更早一页」。
-   */
-  prepareHistoryFetch(taskId: string, isMorePage: boolean): void {
+  // 刷新未变化的会话时 bridge 不回包，必须保留现有游标。
+  beginOlderPage(taskId: string): void {
     const task = this.#task(taskId);
-    if (!isMorePage) {
-      task.historyBeforeMs = undefined;
-    } else {
-      task.historyMorePending = true;
-      // 15s 超时兜底：SSE 可能把 history.data 帧丢掉（实测过），不超时则按钮
-      // 永远卡在"正在载入…"。游标不动，用户再点一次即重发（同窗口重读幂等）
-      if (task.historyMorePendingTimer !== undefined) clearTimeout(task.historyMorePendingTimer);
-      const tid = taskId;
-      task.historyMorePendingTimer = setTimeout(() => {
-        if (tid !== task.taskId) return;
-        task.historyMorePending = false;
-        task.historyMorePendingTimer = undefined;
-        this.#touch(true);
-      }, 15_000);
-    }
+    task.historyMorePending = true;
+    task.historyMorePendingTimer = setTimeout(() => this.cancelOlderPage(taskId), 15_000);
+    this.#touch(true);
+  }
+
+  cancelOlderPage(taskId: string): void {
+    const task = this.#tasks.get(taskId);
+    if (!task?.historyMorePending) return;
+    clearTimeout(task.historyMorePendingTimer);
+    task.historyMorePending = false;
+    task.historyMorePendingTimer = undefined;
     this.#touch(true);
   }
 
@@ -376,6 +380,9 @@ export class TaskStore {
     const payload = (env.payload ?? {}) as Record<string, unknown>;
     const task = this.#task(taskId);
 
+    if (env.type === Up.taskFailed && typeof payload.error === "string" && payload.error) {
+      task.blocks.push({ kind: "text", text: "任务失败：" + payload.error });
+    }
     if (typeof payload.workspace === "string") task.workspace = payload.workspace;
     if (typeof payload.isolation === "string") task.isolation = payload.isolation;
     if (payload.handoff === true) task.handoff = true;
@@ -462,8 +469,9 @@ export class TaskStore {
         break;
       }
       case "message_end": {
-        const message = rec.message as { role?: string; content?: unknown } | undefined;
+        const message = rec.message as { role?: string; content?: unknown; provider?: string; model?: string } | undefined;
         if (message?.role === "assistant") {
+          if (message.provider && message.model) task.model = message.provider + "/" + message.model;
           this.#rebuildSegment(task, message.content);
           task.segmentStart = undefined;
         } else if (message?.role === "user") {
@@ -472,13 +480,20 @@ export class TaskStore {
           // 这条消息在发送时已经乐观上屏：SSE 回来只是确认，不能重复插一条。
           // 找的是最早的未确认乐观块，连续发多条相同内容时按顺序一一对应。
           const pending = task.blocks.find(
-            (b) => b.kind === "user" && b.optimistic && b.text === text,
+            (b) => b.kind === "user" && b.optimistic && b.delivery !== "failed" && matchesInput(b.text, text),
           );
           if (pending && pending.kind === "user") {
             pending.optimistic = undefined;
+            if (pending.input) { pending.delivery = "accepted"; pending.error = undefined; }
           } else {
             task.blocks.push({ kind: "user", text });
           }
+        }
+        break;
+      }
+      case "pcp_input_ack": {
+        if (typeof rec.messageId === "string" && ["received", "accepted", "failed", "unknown"].includes(String(rec.status))) {
+          this.updateDelivery(taskId, rec.messageId, rec.status as Delivery, String(rec.error ?? ""));
         }
         break;
       }
@@ -600,7 +615,9 @@ export class TaskStore {
       task.segmentStart = undefined;
       return;
     }
-    task.blocks.splice(task.segmentStart, task.blocks.length - task.segmentStart, ...rebuilt);
+    // 助手生成过程中手机可能已插话，重建助手块时保留这些消息及其回执。
+    const inputs = task.blocks.slice(task.segmentStart).filter(b => b.kind === "user" && b.input);
+    task.blocks.splice(task.segmentStart, task.blocks.length - task.segmentStart, ...rebuilt, ...inputs);
   }
 
   // ── 内部：历史回放 ──────────────────────────────────────────
@@ -620,6 +637,7 @@ export class TaskStore {
       missing?: boolean;
       truncated?: boolean;
       beforeMs?: number;
+      requestedBeforeMs?: number;
     };
     const taskId = payload.taskId ?? env.taskId;
     if (!taskId) return;
@@ -631,34 +649,24 @@ export class TaskStore {
       // 交接的任务在跑时不拿历史覆盖实时流（否则会把自己刚说的话重叠一份）
       if (!isTerminal(task.status)) return;
     }
-    if (typeof payload.model === "string" && payload.model) {
-      task.model = payload.model;
-    }
+    // 只合并与当前请求匹配的分页响应。超时后的迟到帧、断线重放都不能覆盖最新消息。
+    const older = payload.requestedBeforeMs !== undefined;
+    if (older && (!task.historyMorePending || payload.requestedBeforeMs !== task.historyBeforeMs || !isTerminal(task.status))) return;
+    if (env.ts <= (task.lastHistoryFrameAt ?? -1)) return;
+    if (!older && task.historyLoaded && payload.revision && payload.revision === task.historyRevision) return;
+    clearTimeout(task.historyMorePendingTimer);
+    task.historyMorePendingTimer = undefined;
+    task.historyMorePending = false;
     if (payload.missing) {
-      task.lastLine = task.lastLine || "（历史会话文件已不存在）";
-      task.historyMorePending = false;
+      task.lastLine ||= "（历史会话文件已不存在）";
       return;
     }
-    if (!Array.isArray(payload.blocks) || payload.blocks.length === 0) {
-      task.historyMorePending = false;
+    if (!Array.isArray(payload.blocks) || !payload.blocks.length) {
+      if (older) task.historyBeforeMs = undefined;
       return;
     }
-
-    // **丢弃 SSE 重放的旧帧**：重连后 ring 里可能还留着几分钟前的 history.data。
-    // 若把它当权威版整页替换，用户会看到"历史变短了"（新 600 没了）；若被误判
-    // 成"载入更早"，又把整页插重复。帧时间戳（bridge 生成时刻）严格小于上次
-    // 采纳的帧 → 是旧帧，整帧不要。用 bridge 自己的时钟比较，无手机/Mac 时钟漂移问题。
-    // env.ts 是 unix ms（number）；用 bridge 自己的时钟比较，无手机/Mac 时钟漂移问题
-    const prevFrameAt = task.lastHistoryFrameAt ?? 0;
-    if (Number.isFinite(env.ts) && prevFrameAt > 0 && env.ts < prevFrameAt) {
-      if (task.historyMorePendingTimer !== undefined) {
-        clearTimeout(task.historyMorePendingTimer);
-        task.historyMorePendingTimer = undefined;
-      }
-      task.historyMorePending = false;
-      return;
-    }
-    if (Number.isFinite(env.ts)) task.lastHistoryFrameAt = env.ts;
+    task.lastHistoryFrameAt = env.ts;
+    if (!older && payload.model) task.model = payload.model;
 
     // 历史里通常已经包含刚发的消息；万一 pi 还没落盘，保留未确认的乐观块，
     // 否则用户刚发出去的话会在历史回放时闪一下消失。
@@ -670,26 +678,18 @@ export class TaskStore {
     const incoming = payload.blocks.map((block) =>
       block.kind === "tool" ? { ...block, done: true } : { ...block },
     );
-    // **只有「点『载入更早』之后到达的那一页」往前插**（in-flight 标记由
-    // loadOlderHistory 发出请求前设置）；其它一切 history.data 都是权威全量替换。
-    // 全量替换会丢弃已翻的更早页（少见：长任务运行中 + 断线超 ring 时长 + 用户翻过
-    // 历史三者同时发生），代价是一次重翻——换来的是逻辑简单且绝不重复/错位。
-    const isMorePage = task.historyMorePending === true;
-    task.blocks = isMorePage ? [...incoming, ...task.blocks] : incoming;
-    if (task.historyMorePendingTimer !== undefined) {
-      clearTimeout(task.historyMorePendingTimer);
-      task.historyMorePendingTimer = undefined;
-    }
-    task.historyMorePending = false;
-    for (const block of pending) {
-      if (block.kind === "user" && !task.blocks.some(
-        (b) => b.kind === "user" && b.text === block.text,
-      )) {
+    task.prependedCount = older ? (task.prependedCount ?? 0) + incoming.length : 0;
+    task.blocks = older ? [...incoming, ...task.blocks] : incoming;
+    if (!older) {
+      // Keep undelivered messages even when an older turn has identical text.
+      for (const block of pending) {
+        if (block.kind !== "user") continue;
+        if (block.delivery === "accepted" && incoming.some(b => b.kind === "user" && matchesInput(block.text, b.text))) continue;
         task.blocks.push({ ...block });
       }
     }
     task.historyLoaded = true;
-    task.historyRevision = payload.revision;
+    if (!older) task.historyRevision = payload.revision;
     task.historyTruncated = Boolean(payload.truncated);
     // 游标 = 响应自带的 beforeMs（本页最旧一条，"载入更早"的正确起点）；
     // 没带 = 已翻到头，清空（按钮消失）。无条件覆盖：重试同页返回相同值，无害；
@@ -796,14 +796,23 @@ export class TaskStore {
     }
   }
 
-  /**
-   * 用户点发送即上屏，不等服务端往返。带 optimistic 标记，等 SSE 的
-   * message_end 到达时转为权威块；请求失败则整块撤掉。
-   */
-  optimisticUserMessage(taskId: string, text: string): void {
-    if (!text) return;
+  beginInput(taskId: string, input: import("./api.ts").TaskInput): void {
     const task = this.#task(taskId);
-    task.blocks.push({ kind: "user", text, optimistic: true });
+    const block = task.blocks.find((b): b is UserBlock => b.kind === "user" && b.input?.messageId === input.messageId);
+    const next: UserBlock = {kind:"user", text:input.text, input, optimistic:true, delivery:"sending"};
+    if (block) Object.assign(block, next, {error: undefined});
+    else task.blocks.push(next);
+    this.#touch(true);
+  }
+
+  updateDelivery(taskId: string, id: string, status: Delivery, error?: string): void {
+    const task = this.#tasks.get(taskId);
+    const block = task?.blocks.find((b): b is UserBlock => b.kind === "user" && b.input?.messageId === id);
+    if (!block || block.delivery === "accepted" || (status === "cloud" && block.delivery !== "sending")) return;
+    if (status === "unknown" && (block.delivery === "failed" || block.delivery === "unknown")) return;
+    block.delivery = status;
+    block.error = error;
+    if (status === "failed" && block.input?.mode === "steer") this.removeOptimisticSteer(taskId, block.text);
     this.#touch(true);
   }
 
@@ -864,6 +873,7 @@ export class TaskStore {
       if (task.historyTruncated) copy.historyTruncated = true;
       if (task.historyBeforeMs !== undefined) copy.historyBeforeMs = task.historyBeforeMs;
       if (task.historyMorePending) copy.historyMorePending = true;
+      if (task.prependedCount) copy.prependedCount = task.prependedCount;
       if (task.holdReason !== undefined) copy.holdReason = task.holdReason;
       tasks.push(copy);
       byId[copy.taskId] = copy;

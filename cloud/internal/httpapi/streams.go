@@ -59,7 +59,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 
-	// 1) 先补缺口，再进入实时流。顺序不能反，否则新事件会插到回放前面。
+	// 先订阅，回放期间到达的回执留在队列。用同一快照水位排除重复。
+	ch, unsubscribe := s.cfg.Hub.Subscribe(pair.ID)
+	defer unsubscribe()
 	resume := s.cfg.Hub.Resume(pair.ID, cursors)
 	for _, frame := range resume.Frames {
 		if err := writeSSE(w, flusher, frame); err != nil {
@@ -70,7 +72,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	// 2) 握手事件：告诉手机当前游标与 bridge 状态
 	helloPayload, _ := json.Marshal(map[string]any{
 		"pairId":   protocol.RefPair(pair.ID),
-		"lastSeq":  s.cfg.Hub.LastSeq(pair.ID),
+		"lastSeq":  resume.Through,
 		"bridgeOn": s.cfg.Hub.Online(pair.DeviceID),
 		"serverTS": s.cfg.Now(),
 		"bootId":   s.bootID,
@@ -83,9 +85,6 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	}
 	flusher.Flush()
 
-	ch, unsubscribe := s.cfg.Hub.Subscribe(pair.ID)
-	defer unsubscribe()
-
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
 
@@ -96,6 +95,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case frame, ok := <-ch:
 			if !ok {
 				return
+			}
+			if frame.Envelope.Seq <= resume.Through {
+				continue
 			}
 			if err := writeSSE(w, flusher, frame); err != nil {
 				return
@@ -166,7 +168,19 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 	bridge := s.cfg.Hub.RegisterBridge(dev.ID, hello.Name, hello.Workspaces)
 	bridge.SetDirs(hello.Dirs)
 	bridge.SetDefaultModel(hello.Model)
-	defer s.cfg.Hub.UnregisterBridge(bridge)
+	defer func() {
+		s.cfg.Hub.UnregisterBridge(bridge)
+		if s.push != nil {
+			time.AfterFunc(30*time.Second, func() {
+				if s.cfg.Hub.Online(dev.ID) {
+					return
+				}
+				if pair, err := s.cfg.Store.ActivePairByDevice(context.Background(), dev.ID); err == nil && pair != nil {
+					s.notify(pair.ID, protocol.Envelope{Type: protocol.TypeBridgeOffline})
+				}
+			})
+		}
+	}()
 	s.cfg.Log.Info("bridge online", "device", dev.ID.String(), "name", hello.Name, "workspaces", len(hello.Workspaces))
 
 	// 已生效的 pair，bridge 需要用它们建立路由表
@@ -307,6 +321,7 @@ func (s *Server) ingestBridgeFrame(ctx context.Context, dev model.Device, env pr
 	targetPair := s.activePairID(ctx, dev, pairID)
 	s.cfg.Hub.Publish(targetPair, env, protocol.Marshal)
 	s.trackTask(ctx, pairID, env)
+	s.notify(targetPair, env)
 }
 
 // activePairID 返回设备当前 active pair 的 id，找不到（切换瞬间）时回退 fallback。

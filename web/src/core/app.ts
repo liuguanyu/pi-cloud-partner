@@ -9,7 +9,7 @@
  *
  * 换 UI 框架、换存储介质、甚至把 SSE 换成 WebSocket，都只需改这一层的接线。
  */
-import { ApiClient, ApiError, type PairView } from "./api.ts";
+import { ApiClient, ApiError, type PairView, type TaskInput } from "./api.ts";
 import { CredentialStore, type StoredCredentials } from "./credential.ts";
 import { browserFingerprint } from "./fingerprint.ts";
 import { SseClient, type SseStatus } from "./sse.ts";
@@ -317,7 +317,6 @@ export class AppController {
     await this.#refreshWorkspaces(pairToken);
     await this.#refreshTasks(pairToken);
     this.#startSse(pairToken);
-    this.#startTaskRefresh(pairToken);
   }
 
   #startSse(pairToken: string): void {
@@ -394,6 +393,7 @@ export class AppController {
       log: (msg) => console.warn(msg),
     });
     this.#sse.start();
+    this.#startTaskRefresh(pairToken);
   }
 
   #stopSse(): void {
@@ -426,7 +426,6 @@ export class AppController {
       this.#creds.patch({ pairToken: session.pairToken, pairTokenExpiresAt: session.expiresAt });
       this.#stopSse();
       this.#startSse(session.pairToken);
-      this.#startTaskRefresh(session.pairToken);
       this.#refreshWorkspaces(session.pairToken);
       this.#refreshTasks(session.pairToken);
     } catch (error) {
@@ -449,6 +448,22 @@ export class AppController {
    * 定时刷新（它带着旧 token），要立刻拉一次最新列表 + 刷新 token。
    * 任务列表 API 现在是 device 锚定，这次拉取会把所有 pair 代的任务带回来。
    */
+  async resync(taskId?: string): Promise<void> {
+    await this.refresh();
+    const { pairToken, pairId } = this.#creds.load();
+    if (!pairToken || !pairId) throw new Error("配对不可用");
+    if (taskId) this.#cursors[taskId] ??= 0;
+    if (this.#sse?.status !== "connecting") this.#startSse(pairToken);
+    if (taskId) {
+      await this.focusTask(taskId);
+      const task = this.store.snapshot().byId[taskId];
+      if (task && isTerminal(task.status)) {
+        await this.#api.history(pairToken, pairId, taskId);
+        this.#armHistoryRetry(taskId, true);
+      }
+    }
+  }
+
   async refresh(): Promise<void> {
     if (this.#phase !== "ready") return;
     const creds = this.#creds.load();
@@ -480,7 +495,7 @@ export class AppController {
 
   #startTaskRefresh(pairToken: string): void {
     if (this.#tasksTimer) clearInterval(this.#tasksTimer);
-    this.#tasksTimer = setInterval(() => void this.#refreshTasks(pairToken), TASKS_REFRESH_MS);
+    this.#tasksTimer = setInterval(() => void this.#refreshTasks(this.#creds.load().pairToken ?? pairToken), TASKS_REFRESH_MS);
     if (this.#approvalTimer) clearInterval(this.#approvalTimer);
     // pi 的审批 90s 就自行 resolve 了，弹窗过点必须自己收掉
     this.#approvalTimer = setInterval(() => this.store.sweepApprovals(), 5_000);
@@ -519,14 +534,14 @@ export class AppController {
   // ── 任务操作 ────────────────────────────────────────────────
 
   /** 上传附件，返回可放进 task.start 的引用。 */
-  async upload(file: File): Promise<{ blobId: string; kind?: string; name?: string; mimeType?: string }> {
+  async upload(file: File, progress?: (n: number) => void): Promise<{ blobId: string; kind?: string; name?: string; mimeType?: string }> {
     const { pairToken, pairId } = this.#creds.load();
     if (!pairToken || !pairId) throw new Error("尚未就绪");
-    const result = await this.#api.uploadBlob(pairToken, pairId, file);
+    const result = await this.#api.uploadBlob(pairToken, pairId, file, progress);
     return {
       blobId: result.blobId,
       kind: result.kind,
-      name: result.name,
+      name: file.name || result.name,
       mimeType: result.mimeType,
     };
   }
@@ -580,22 +595,22 @@ export class AppController {
     return result.taskId;
   }
 
-  async steerTask(taskId: string, text: string, mode: "steer" | "follow_up" = "steer", model?: string): Promise<void> {
+  async steerTask(taskId: string, input: TaskInput): Promise<void> {
     const { pairToken, pairId } = this.#creds.load();
-    if (!pairToken || !pairId) throw new Error("尚未就绪");
-
-    // 乐观上屏：不等云端 → bridge → pi 一整圈往返，点发送就看到自己说了什么。
-    // 随后 pi 的 message_end 会把这块转为权威版本，queue_update 会校准插话队列。
-    this.store.optimisticUserMessage(taskId, text);
-    if (mode === "steer") this.store.optimisticSteer(taskId, text);
-
+    this.#cursors[taskId] ??= 0;
+    this.store.beginInput(taskId, input);
+    if (input.mode === "steer" && !this.store.snapshot().byId[taskId]?.pendingSteers.includes(input.text)) this.store.optimisticSteer(taskId, input.text);
+    const id = input.messageId;
+    const timer = setTimeout(() => {
+      this.store.updateDelivery(taskId, id, "unknown", "尚未收到 pi 回执，可用原消息 ID 重试");
+    }, 45_000);
     try {
-      await this.#api.inputTask(pairToken, pairId, taskId, text, mode, model);
+      if (!pairToken || !pairId) throw new Error("尚未连接");
+      await this.#api.inputTask(pairToken, pairId, taskId, input);
+      this.store.updateDelivery(taskId, id, "cloud");
     } catch (error) {
-      // 没发出去的话不能留在时间线上，否则用户以为指令已经到达。
-      this.store.removeOptimisticUserMessage(taskId, text);
-      if (mode === "steer") this.store.removeOptimisticSteer(taskId, text);
-      throw error;
+      clearTimeout(timer);
+      this.store.updateDelivery(taskId, id, error instanceof ApiError ? "failed" : "unknown", describe(error));
     }
   }
 
@@ -658,8 +673,7 @@ export class AppController {
       if (!task.handoff && !isTerminal(task.status)) return;
     }
     if (!refresh && task?.historyLoaded) return;
-    // 整页拉取：先清掉分页游标（#applyHistory 靠它区分"整页替换 / 更早一页"）
-    this.store.prepareHistoryFetch(taskId, false);
+    if (task?.historyMorePending && task.historyLoaded) return;
     try {
       await this.#api.history(pairToken, pairId, taskId, refresh ? task?.historyRevision : undefined);
       // 应答走 SSE（history.data），不在这里等
@@ -683,13 +697,12 @@ export class AppController {
     const task = this.store.snapshot().byId[taskId];
     // 没有游标 = 已翻到头（交接任务同样分页：它的窗口是 [0, beforeMs)）
     if (!task?.historyBeforeMs || task.historyMorePending) return;
-    this.store.prepareHistoryFetch(taskId, true);
+    this.store.beginOlderPage(taskId);
     try {
       await this.#api.history(pairToken, pairId, taskId, undefined, task.historyBeforeMs);
-      // 应答走 SSE（history.data）；如果丢了，用户再按一次即可（游标没动，
-      // 重发同一页是幂等的——bridge 按时间窗口取数据，不消耗状态）
-    } catch {
-      /* 失败就安静；按钮还在，游标还在，可以重试 */
+    } catch (error) {
+      this.store.cancelOlderPage(taskId);
+      throw error;
     }
   }
 

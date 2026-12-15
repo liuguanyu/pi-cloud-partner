@@ -172,18 +172,17 @@ export class Runner {
     return { accepted: true };
   }
 
-  input(taskId: string, text: string, mode: "steer" | "follow_up"): boolean {
+  inputWorkspace(taskId: string, fallback?: string): string {
+    const workspace = this.#running.get(taskId)?.workspace ?? this.#finishedTasks.get(taskId)?.workspace ?? fallback;
+    if (!workspace || !this.#workspaceAllowed(workspace)) throw new Error("附件目录不在白名单内");
+    return this.#resolveWorkspace(workspace);
+  }
+
+  async input(taskId: string, text: string, mode: "steer" | "follow_up", images?: unknown[], dispatch?: () => void): Promise<boolean> {
     const task = this.#running.get(taskId);
     if (!task) return false;
-    const client = task.child.client;
-    void (async () => {
-      try {
-        if (mode === "steer") await client.steer(text);
-        else await client.followUp(text);
-      } catch (error) {
-        this.#opts.log("输入投递失败", { taskId, mode, error: String(error) });
-      }
-    })();
+    dispatch?.();
+    await task.child.client.send({ type: mode, message: text, ...(images?.length ? { images } : {}) });
     return true;
   }
 
@@ -201,6 +200,8 @@ export class Runner {
     text: string,
     fallback?: { workspace?: string; sessionId?: string; pairId?: string; model?: string },
     selectedModel?: string,
+    images?: unknown[],
+    dispatch?: () => void,
   ): Promise<void> {
     const remembered = this.#finishedTasks.get(taskId);
     const sessionId = remembered?.sessionId ?? fallback?.sessionId;
@@ -233,12 +234,7 @@ export class Runner {
       let state = await child.client.getState();
       if (state.sessionId !== sessionId) throw new Error("pi 未能恢复原会话");
       child.sessionId = sessionId;
-      if (selectedModel && formatModel(state.model) !== selectedModel) {
-        const slash = selectedModel.indexOf("/");
-        await child.client.setModel(selectedModel.slice(0, slash), selectedModel.slice(slash + 1));
-        state = await child.client.getState();
-        if (formatModel(state.model) !== selectedModel) throw new Error("pi 未能切换到所选模型");
-      }
+      state = await confirmModel(child.client, state, selectedModel);
       task = {
         req: { taskId, pairId, workspace, prompt: text, isolation: "shared", model },
         workspace, child, epoch: 1, state: "running", lastLine: "", lastSummaryAt: 0, settled: false,
@@ -253,7 +249,8 @@ export class Runner {
       this.#emitCapacity();
       const effectiveModel = selectedModel ?? formatModel(state.model) ?? model;
       this.#finishedTasks.set(taskId, { workspace, sessionId, pairId, model: effectiveModel });
-      await child.client.prompt(text);
+      dispatch?.();
+      await child.client.prompt(text, images);
     } catch (error) {
       if (task) this.#finish(task, "error");
       throw error;
@@ -323,7 +320,7 @@ export class Runner {
       const path = await findSessionFile(req.sessionId, this.#opts.sessionDir);
       const info = path && statSync(path, { throwIfNoEntry: false });
       if (info) revision = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-      if (revision && revision === req.revision) return;
+      if (!req.beforeMs && revision && revision === req.revision) return;
     }
     const result = await loadSessionHistory(req.sessionId, {
       sessionDir: this.#opts.sessionDir,
@@ -334,14 +331,14 @@ export class Runner {
     const blocks = await this.#blobsifyHistoryImages(result.blocks, req.pairId || this.#pairIdFor(req.taskId));
     // 合并 pcp_send 的发送记录：pi 的 JSONL 不存自定义工具的 details，
     // 历史里「agent 发过什么文件」只能靠 sidecar 回放（刷新/重连后不能丢）
-    if (this.#opts.bridgeBaseDir) {
+    if (!req.beforeMs && this.#opts.bridgeBaseDir) {
       const { loadArtifacts, artifactsToBlocks } = await import("./artifacts.ts");
       const artifacts = artifactsToBlocks(loadArtifacts(this.#opts.bridgeBaseDir, req.taskId));
       if (artifacts.length > 0) blocks.push(...artifacts);
     }
     // 老任务的库记录里没有模型：从会话文件读到的值顺手回填，手机端立刻能显示
     if (req.handoff && this.#running.has(req.taskId)) return;
-    if (result.model && !req.revision) {
+    if (result.model && !req.revision && !req.beforeMs) {
       this.#backfillModel(req.taskId, result.model, req.pairId);
     }
     this.#opts.log("历史读取", {
@@ -369,6 +366,7 @@ export class Runner {
           ...(result.model ? { model: result.model } : {}),
           ...(result.missing ? { missing: true } : {}),
           ...(result.truncated ? { truncated: true } : {}),
+          ...(req.beforeMs ? { requestedBeforeMs: req.beforeMs } : {}),
           ...(result.beforeMs ? { beforeMs: result.beforeMs } : {}),
         },
       }),
@@ -737,7 +735,7 @@ export class Runner {
     this.#emitCapacity();
 
     try {
-      const state = await child.client.getState();
+      const state = await confirmModel(child.client, await child.client.getState(), req.model);
       task.reportedModel = formatModel(state.model);
       // 把 sessionId 报给云端：历史回看要靠它定位磁盘上的 JSONL，
       // 且必须落库——否则 daemon 重启后就没法回看旧任务了。
@@ -763,14 +761,7 @@ export class Runner {
       this.#opts.log("任务已提交", { taskId: req.taskId, disposition: accepted.disposition, workspace });
       await this.#waitSettled(task);
     } catch (error) {
-      task.state = "failed";
-      this.#up(
-        envelope(Up.taskFailed, {
-          pairId: req.pairId,
-          taskId: req.taskId,
-          payload: { exitReason: "error", error: String(error) },
-        }),
-      );
+      this.#finish(task, "error", String(error));
     } finally {
       if (!task.settled) {
         // 保险：无论走哪条路径都要收尾，否则 running 计数泄漏
@@ -789,7 +780,7 @@ export class Runner {
     });
   }
 
-  #finish(task: RunningTask, exitReason: string): void {
+  #finish(task: RunningTask, exitReason: string, error?: string): void {
     if (task.settled) return;
     task.settled = true;
     task.state = exitReason === "completed" ? "settled" : "failed";
@@ -805,6 +796,7 @@ export class Runner {
     this.#emit(task, exitReason === "completed" ? Up.taskSettled : Up.taskFailed, {
       ...this.#taskPayload(task),
       exitReason,
+      ...(error ? { error } : {}),
     });
     this.#emitCapacity();
     this.#pump();
@@ -1210,6 +1202,19 @@ export function canonical(path: string): string {
 
 
 // ── 工具函数 ─────────────────────────────────────────────────
+
+// 新建和续聊共用同一校验。模型 ID 本身可含斜杠，仅切分 provider。
+async function confirmModel(client: PiClient, state: Record<string, unknown>, selected?: string) {
+  if (!selected || formatModel(state.model) === selected) return state;
+  const slash = selected.indexOf("/");
+  if (slash <= 0 || state.isStreaming) throw new Error("当前无法切换到所选模型");
+  await client.setModel(selected.slice(0, slash), selected.slice(slash + 1));
+  const actual = await client.getState();
+  if (actual.sessionId !== state.sessionId || formatModel(actual.model) !== selected) {
+    throw new Error("pi 未能在原会话中切换到所选模型，消息未发送");
+  }
+  return actual;
+}
 
 function formatModel(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;

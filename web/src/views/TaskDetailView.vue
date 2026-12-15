@@ -6,6 +6,10 @@
  * 与列表页的「新任务」是两件事，见 protocol/control.md §5。
  */
 import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { useDraft } from "../composables/useDraft.ts";
+import type { BlobRef, TaskInput } from "../core/api.ts";
+import type { UserBlock } from "../core/store.ts";
+import { groupTools, toolSummary } from "../core/groupTools.ts";
 import MessageBlock from "../components/MessageBlock.vue";
 import ToolCard from "../components/ToolCard.vue";
 import ImageBlock from "../components/ImageBlock.vue";
@@ -17,7 +21,10 @@ import type { UiRequestPayload } from "@wire";
 const props = defineProps<{
   task?: TaskView;
   models: string[];
+  pairId?: string;
+  upload: (file: File, progress?: (n: number) => void) => Promise<BlobRef>;
   bridgeOnline: boolean;
+  connected: boolean;
   busy?: boolean;
   error?: string;
 }>();
@@ -26,7 +33,8 @@ const emit = defineEmits<{
   back: [];
   /** 打开侧滑抽屉（任务列表） */
   menu: [];
-  steer: [text: string, mode: "steer" | "follow_up", model?: string];
+  connection: [];
+  steer: [input: TaskInput];
   refreshModels: [];
   /** 任务压根没跑起来（目录不存在 / pi 起不来）→ 用同一目录重建 */
   recreate: [workspace: string];
@@ -37,9 +45,29 @@ const emit = defineEmits<{
 }>();
 
 const scroller = ref<HTMLElement | null>(null);
-const draft = ref("");
+const { draft, textarea, add, remove, start, clear } = useDraft(
+  computed(() => props.pairId + "." + props.task?.taskId), props.upload,
+);
+const touch = matchMedia("(pointer: coarse)").matches;
+const filePicker = ref<HTMLInputElement>();
+const rows = computed(() => groupTools(props.task?.blocks ?? [], props.task?.prependedCount));
+const deliveryText = {sending:"发送中…", cloud:"云端已接收", received:"电脑已接收", accepted:"✓ pi 已接收", failed:"发送失败", unknown:"结果待确认"};
+function pick(event: Event) {
+  const input = event.target as HTMLInputElement;
+  add(input.files);
+  input.value = "";
+}
+function pasted(event: ClipboardEvent) {
+  const files = event.clipboardData?.files;
+  if (files?.length) {
+    if (!event.clipboardData?.getData("text/plain")) event.preventDefault();
+    add(files);
+  }
+}
 const nextModel = ref("");
-watch(() => props.task?.taskId, () => { nextModel.value = ""; });
+// 选项只表示下一轮意图，运行后展示电脑确认的模型。
+watch([() => props.task?.taskId, () => props.task?.status], () => { nextModel.value = ""; });
+const modelOptions = computed(() => props.models.filter(m => m !== props.task?.model));
 /** 视口是否贴在底部；只有贴底时才自动跟随新内容 */
 const atBottom = ref(true);
 /** 用户翻到上面后又来了新内容，用这个提示他 */
@@ -67,7 +95,8 @@ const resumable = computed(() => {
   return Boolean(st) && terminal.value && reason !== "not_started" && reason !== "spawn_failed";
 });
 const canSend = computed(
-  () => (!terminal.value || resumable.value) && draft.value.trim().length > 0,
+  () => (!terminal.value || resumable.value) && !!props.task &&
+    !!(draft.value.text.trim() || draft.value.files.length) && draft.value.files.every(f => f.blob),
 );
 /** 中断的任务给一句解释，避免用户以为会话本身坏了 */
 const interruptedHint = computed(
@@ -79,36 +108,22 @@ const canRecreate = computed(() => {
   return Boolean(props.task?.workspace) && (reason === "not_started" || reason === "spawn_failed");
 });
 const showJump = computed(() => !atBottom.value);
-// 载入更早：翻页时用户正看着中间某条消息，新内容插到顶部后必须把滚动位置补回去，
-// 否则视口会突然跳到最顶部（用户正在读的内容没了，很恶心）
-let preOlderTop = 0;
-let pendingOlder = false;
-function onLoadOlder(): void {
-  preOlderTop = scroller.value?.scrollTop ?? 0;
-  pendingOlder = true;
+// 一次上滑只请求一页，离开顶部后再允许触发。
+let topArmed = false;
+function reachTop(): void {
+  const task = props.task;
+  if (!topArmed || !task?.historyBeforeMs || task.historyMorePending || !terminal.value || !props.bridgeOnline) return;
+  topArmed = false;
   emit("loadOlder");
 }
-watch(
-  () => props.task?.blocks.length,
-  async (len, oldLen) => {
-    if (!pendingOlder) return;
-    if (len === undefined || oldLen === undefined || len <= oldLen) return;
-    await nextTick();
-    pendingOlder = false;
-    const node = scroller.value;
-    if (!node) return;
-    const firstEl = node.querySelector(".timeline > *:not(.headline)") as HTMLElement | null;
-    if (!firstEl) return;
-    node.scrollTop = preOlderTop + firstEl.getBoundingClientRect().height + 8;
-    preOlderTop = 0;
-  },
-);
 
 const BOTTOM_THRESHOLD_PX = 80;
 
 function measure(): void {
   const node = scroller.value;
   if (!node) return;
+  if (node.scrollTop > 32) topArmed = true;
+  else if (node.scrollTop <= 2) reachTop();
   const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
   const bottom = distance < BOTTOM_THRESHOLD_PX;
   atBottom.value = bottom;
@@ -119,6 +134,7 @@ function scrollToBottom(smooth = false): void {
   const node = scroller.value;
   if (!node) return;
   node.scrollTo({ top: node.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  if (node.scrollHeight > node.clientHeight) topArmed = true;
   atBottom.value = true;
   hasNewBelow.value = false;
 }
@@ -131,10 +147,19 @@ function scrollToBottom(smooth = false): void {
  * 只监听块数的话"边打边滚"根本不成立（之前的 bug）。
  */
 watch(
-  () => [props.task?.cursor, props.task?.blocks.length] as const,
-  async () => {
+  [() => props.task?.cursor, () => props.task?.blocks.length, () => props.task?.prependedCount],
+  async ([, , count], [, , previous]) => {
+    const node = scroller.value;
+    if (!node) return;
+    // Vue 更新 DOM 前再读取位置，等待网络期间用户仍可滚动。
+    const prepended = (count ?? 0) > (previous ?? 0);
+    const fromBottom = node.scrollHeight - Math.max(0, node.scrollTop);
     await nextTick();
-    if (atBottom.value) {
+    if (node !== scroller.value) return;
+    if (prepended) {
+      node.scrollTop = node.scrollHeight - fromBottom;
+      measure();
+    } else if (atBottom.value) {
       scrollToBottom();
     } else {
       hasNewBelow.value = true;
@@ -147,6 +172,7 @@ watch(
   () => props.task?.taskId,
   async () => {
     await nextTick();
+    topArmed = false;
     atBottom.value = true;
     scrollToBottom();
   },
@@ -183,11 +209,6 @@ function emptyHint(task: TaskView): string {
   return "这次任务没有产生输出。";
 }
 
-function shortModel(model: string): string {
-  const slash = model.lastIndexOf("/");
-  return slash >= 0 ? model.slice(slash + 1) : model;
-}
-
 function shortPath(path: string): string {
   if (!path) return "";
   const parts = path.split("/").filter(Boolean);
@@ -197,10 +218,21 @@ function shortPath(path: string): string {
 function send(): void {
   // Enter 键绕过按钮的 disabled，这里必须自己拦住重复发送
   if (props.busy || !canSend.value) return;
-  // 还在跑 → steer（插话）；已结束 → follow_up（续接会话）
-  emit("steer", draft.value.trim(), terminal.value ? "follow_up" : "steer",
-    resumable.value ? nextModel.value || undefined : undefined);
-  draft.value = "";
+  const blobs = draft.value.files.map(f => f.blob!);
+  emit("steer", {
+    messageId: crypto.randomUUID().replaceAll("-", ""),
+    text: draft.value.text.trim() || "请查看附件。",
+    mode: terminal.value ? "follow_up" : "steer",
+    model: resumable.value ? nextModel.value || undefined : undefined,
+    blobs: blobs.length ? blobs : undefined,
+  });
+  clear();
+}
+function resend(block: UserBlock) {
+  if (!block.input || block.delivery === "accepted") return;
+  const input = {...block.input};
+  if (block.delivery === "failed" && terminal.value && input.mode === "steer") input.mode = "follow_up";
+  emit("steer", input);
 }
 </script>
 
@@ -216,6 +248,9 @@ function send(): void {
           {{ shortPath(props.task.workspace) }}
         </div>
       </div>
+      <button class="connection" aria-label="连接与通知" @click="emit('connection')">
+        <span class="dot" :data-on="connected" /> {{connected ? '在线' : '检查连接'}}
+      </button>
     </div>
 
     <div ref="scroller" class="timeline" @scroll.passive="measure">
@@ -229,13 +264,22 @@ function send(): void {
           </div>
         </div>
 
-        <template v-for="(block, index) in props.task.blocks" :key="index">
-          <ToolCard v-if="block.kind === 'tool'" :block="block" />
+        <div v-if="props.task.historyBeforeMs && terminal" class="older muted" role="status">
+          <span v-if="props.task.historyMorePending">正在载入更早的消息…</span>
+          <span v-else-if="!props.bridgeOnline">电脑离线，暂时无法读取历史</span>
+          <button v-else @click="emit('loadOlder')">加载更早的消息</button>
+        </div>
+        <template v-for="{block,key} in rows" :key="key">
+          <details v-if="block.kind === 'tools'" class="tools">
+            <summary>已执行 {{block.items.length}} 个操作 <small>{{toolSummary(block.items)}}</small></summary>
+            <ToolCard v-for="(item, i) in block.items" :key="item.toolCallId || i" :block="item" />
+          </details>
+          <ToolCard v-else-if="block.kind === 'tool'" :block="block" />
           <MessageBlock
             v-else-if="block.kind === 'text' || block.kind === 'user' || block.kind === 'thinking'"
             :kind="block.kind"
             :text="block.text"
-            :optimistic="block.kind === 'user' ? block.optimistic : undefined"
+            :optimistic="block.kind === 'user' && !block.delivery ? block.optimistic : undefined"
           />
           <ImageBlock
             v-else-if="block.kind === 'image'"
@@ -251,21 +295,12 @@ function send(): void {
             :name="block.name"
           />
           <FileBlock v-else-if="block.kind === 'file'" :block="block" />
+          <div v-if="block.kind === 'user' && block.delivery" class="receipt muted" role="status">
+            <span v-for="(b, index) in block.input?.blobs" :key="index">📎 {{b.name}} </span>
+            {{ deliveryText[block.delivery] }} {{block.error}}
+            <button v-if="block.delivery === 'failed' || block.delivery === 'unknown'" :disabled="busy || !bridgeOnline" @click="resend(block)">重试</button>
+          </div>
         </template>
-
-        <div
-          v-if="props.task.historyTruncated && props.task.blocks.length > 0"
-          class="truncated-hint"
-        >
-          <p class="muted">仅显示最近的内容（更早的记录仍在电脑上的会话文件里）</p>
-          <button
-            class="load-older"
-            :disabled="!props.task.historyBeforeMs || props.task.historyMorePending"
-            @click="onLoadOlder"
-          >
-            {{ props.task.historyMorePending ? "正在载入…" : "⬆ 载入更早" }}
-          </button>
-        </div>
 
         <p v-if="props.task.blocks.length === 0" class="muted center">
           {{ emptyHint(props.task) }}
@@ -310,8 +345,20 @@ function send(): void {
     </div>
 
     <footer class="chat-composer">
+      <input type="file" ref="filePicker" multiple hidden @change="pick" />
+      <div v-if="draft.files.length" class="files">
+        <div v-for="(item,i) in draft.files" :key="i" class="attachment">
+          <img v-if="item.preview" :src="item.preview" alt="附件预览" />
+          <span>{{item.file.name}} {{item.blob ? '✓' : item.error || ('上传中 ' + item.progress + '%')}}</span>
+          <button v-if="item.error" @click="start(item)">重试</button>
+          <button aria-label="移除附件" @click="remove(i)">×</button>
+        </div>
+      </div>
+      <div v-if="draft.warning" class="error">{{draft.warning}}</div>
       <textarea
-        v-model="draft"
+        ref="textarea"
+        v-model="draft.text"
+        @paste="pasted"
         rows="1"
         :disabled="!resumable && terminal"
         :placeholder="
@@ -321,18 +368,21 @@ function send(): void {
               ? '继续对话（同一个会话，不新建任务）'
               : '任务已结束'
         "
-        @keydown.enter.exact.prevent="send"
+        @keydown.enter.exact="event => { if (!event.isComposing && !touch) { event.preventDefault(); send(); } }"
       />
+      <p class="model-hint muted" v-if="nextModel && resumable">下次发送时切换到 {{ nextModel }}</p>
+      <p class="model-hint muted" v-else-if="!terminal">本轮结束后可切换模型</p>
       <div class="composer-bar">
         <!-- 模型选择内嵌：发送前就选好下一轮用什么模型 -->
         <select
           v-if="props.task"
           class="model-chip"
           v-model="nextModel"
-          :disabled="props.busy || !props.bridgeOnline || (terminal && !resumable)"
+          aria-label="下一轮模型"
+          :disabled="props.busy || !props.bridgeOnline || !resumable"
         >
-          <option value="">{{ props.task.model ? shortModel(props.task.model) : "模型" }}</option>
-          <option v-for="model in props.models" :key="model" :value="model">{{ shortModel(model) }}</option>
+          <option value="">{{ props.task.model || "当前模型" }}</option>
+          <option v-for="model in modelOptions" :key="model" :value="model">{{ model }}</option>
         </select>
         <button
           v-if="props.models.length === 0"
@@ -342,8 +392,8 @@ function send(): void {
           title="重新获取模型列表"
           @click="emit('refreshModels')"
         >⟳</button>
-        <div class="spacer" />
-        <!-- 运行中：停止按钮常驻（替代原来单独的中断按钮） -->
+
+        <button type="button" class="attach" aria-label="添加图片或文件" @click="filePicker?.click()">＋</button>
         <button
           v-if="!terminal"
           class="stop"
@@ -367,15 +417,28 @@ function send(): void {
   </div>
 </template>
 
-<style scoped>.detail { position: relative; display: flex; flex-direction: column; height: 100%; }
+<style scoped>.detail { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
 
+.tools { background:var(--bg-soft); border:1px solid var(--line); border-radius:10px; margin:10px 0; padding:10px; }
+.tools summary { cursor:pointer; font-size:13px; }
+.tools small { color:var(--fg-dim); margin-left:6px; }
+.receipt { font-size:12px; margin:-4px 0 10px; }
+.receipt button, .attachment button { padding:4px 8px; color:var(--accent); }
+.files { max-height:16vh; overflow:auto; }
+.attachment { display:flex; gap:8px; align-items:center; font-size:12px; margin-bottom:4px; }
+.attachment span { flex:1; overflow-wrap:anywhere; }
+.attachment img { width:38px; height:38px; object-fit:cover; border-radius:6px; }
+footer .attach { padding:0; width:36px; height:40px; font-size:20px; }
 .composer-dock { position: relative; flex: 0 0 auto; }
-.model-hint { margin: 0; padding: 0 12px 6px; font-size: 11px; }
+.model-hint { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 .timeline {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
-  padding: 14px 14px 8px;
+  padding: 16px 16px 20px;
+  overflow-anchor: none;
+  overflow-wrap: anywhere;
+  overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -384,11 +447,12 @@ function send(): void {
 /* 顶栏 */
 .detail-header {
   display: flex; align-items: center; gap: 8px;
-  padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+  padding: calc(8px + env(safe-area-inset-top)) 16px 8px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
   flex: 0 0 auto;
 }
+.connection { display:flex; align-items:center; gap:5px; background:none; border:none; padding:9px 0 9px 5px; font-size:12px; }
 .detail-header .menu {
   flex: 0 0 auto; width: 32px; height: 32px; padding: 0;
   border: 1px solid var(--line); border-radius: var(--radius);
@@ -406,29 +470,12 @@ function send(): void {
 }
 .dh-dir { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-model { font-size: 11px; overflow-wrap: anywhere; }
-.truncated-hint {
-  margin: 18px 0 8px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--line);
-}
-.truncated-hint p { margin: 0 0 10px; }
-.load-older {
-  width: 100%;
-  padding: 9px;
-  font-size: 13px;
-  color: var(--fg-dim);
-  background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  cursor: pointer;
-}
-.load-older:hover:not(:disabled) { border-color: var(--accent); color: var(--fg); }
-.load-older:disabled { opacity: 0.55; cursor: default; }
-.chat-composer { display: flex; flex-direction: column; gap: 6px; }
-.composer-bar { display: flex; align-items: center; gap: 8px; }
-.composer-bar .spacer { flex: 1; }
+.older { min-height: 42px; text-align: center; font-size: 13px; }
+.older button { background: transparent; border: 0; color: var(--accent); }
+.chat-composer { display: flex; flex-direction: column; gap: 8px; }
+.composer-bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .model-chip {
-  max-width: 46%; min-width: 0;
+  flex: 1 1 0; width: 0; min-width: 0; height: 40px;
   font-size: 12px; padding: 6px 8px;
   border: 1px solid var(--line); border-radius: var(--radius);
   background: var(--bg-soft); color: var(--fg);
@@ -448,25 +495,17 @@ function send(): void {
 .headline .sub { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 10px; flex-wrap: wrap; }
 
 .center { text-align: center; color: var(--fg-dim); font-size: 13px; padding: 24px 0; }
-.truncated-hint {
-  margin: 0 0 10px;
-  padding: 7px 10px;
-  font-size: 12px;
-  border: 1px dashed var(--line);
-  border-radius: var(--radius);
-  text-align: center;
-}
 .exit { font-size: 12px; padding: 10px 0; }
 
 footer {
   display: flex;
   gap: 8px;
-  align-items: flex-end;
-  padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  align-items: stretch;
+  padding: 12px 16px calc(14px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
   background: var(--bg-soft);
 }
-footer textarea { flex: 1; max-height: 96px; font-size: 14px; }
+footer textarea { min-height: 46px; max-height: calc(6 * 1.55em + 24px); font-size: 16px; }
 footer button { flex: 0 0 auto; padding: 10px 14px; }
 
 .error { color: var(--err); font-size: 12px; padding: 0 14px 8px; margin: 0; }
