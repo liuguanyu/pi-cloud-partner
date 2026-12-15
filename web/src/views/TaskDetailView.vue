@@ -459,7 +459,8 @@ footer .attach { padding:0; width:36px; height:40px; font-size:20px; }
   background: var(--bg-soft); font-size: 15px; line-height: 1;
 }
 .detail-header .back {
-  flex: 0 0 auto; width: 32px; height: 32px;
+  flex: 0 0 auto; width: 32px; height: 32px; padding: 0;
+  display: flex; align-items: center; justify-content: center;
   border: 1px solid var(--line); border-radius: 50%;
   background: var(--bg-soft); font-size: 16px; line-height: 1;
 }
@@ -483,7 +484,7 @@ footer .attach { padding:0; width:36px; height:40px; font-size:20px; }
 }
 .stop {
   flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%;
-  border: 1px solid var(--err); background: var(--bg-soft); color: var(--err);
+  border: 1px solid var(--line); background: var(--bg-soft); color: var(--fg);
   font-size: 16px; line-height: 1;
 }
 .send { flex: 0 0 auto; padding: 8px 18px; }
