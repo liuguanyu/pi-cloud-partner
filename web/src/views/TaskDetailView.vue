@@ -393,6 +393,11 @@ function resend(block: UserBlock) {
           @click="emit('refreshModels')"
         >⟳</button>
 
+        <!-- 运行中状态：与 pi/Claude 一致，输入栏里给一个齐眉的 working… -->
+        <div v-if="!terminal && props.task" class="working" role="status">
+          <span class="working-dot" />working…
+        </div>
+
         <button type="button" class="attach" aria-label="添加图片或文件" @click="filePicker?.click()">＋</button>
         <button
           v-if="!terminal"
@@ -431,6 +436,9 @@ function resend(block: UserBlock) {
 footer .attach { padding:0; width:36px; height:40px; font-size:20px; }
 .composer-dock { position: relative; flex: 0 0 auto; }
 .model-hint { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.working { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; color: var(--fg-dim); }
+.working-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: working-pulse 1.2s ease-in-out infinite; }
+@keyframes working-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.7); } }
 .timeline {
   min-height: 0;
   flex: 1;
