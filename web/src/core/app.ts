@@ -213,6 +213,65 @@ export class AppController {
     this.#setPhase("need-pair");
   }
 
+  /**
+   * 切换当前控制目标（spec §7.2，MD3）。
+   * 游标保留（切回可 resume）；失败回滚 activePairId 并移除该设备。
+   */
+  async switchDevice(pairId: string): Promise<void> {
+    const creds = this.#creds.load();
+    const target = creds.devices.find((d) => d.pairId === pairId);
+    if (!target || !target.refreshToken) return; // 未知/无凭据设备：拒绝
+    const previous = creds.activePairId;
+    this.#stopSse();
+    this.store.reset(); // 清掉旧设备的任务/审批/能力信息，避免 UI 串台
+    this.#pairs = [];
+    this.#workspaces = [];
+    this.#dirs = [];
+    this.#defaultModel = undefined;
+    this.#creds.setActiveDevice(pairId);
+    this.#setPhase("booting");
+    try {
+      await this.#ensureReady();
+    } catch {
+      // 回滚（§7.2-7）：换 token 失败等
+      if (previous && previous !== pairId) {
+        this.#creds.setActiveDevice(previous);
+        this.#setPhase("booting");
+        void this.#ensureReady();
+      } else {
+        this.#setPhase("need-pair");
+      }
+    }
+  }
+
+  /** 撤销某台设备的 pair（默认当前设备）。成功后移除本地凭据；还有别的设备则切过去。 */
+  async revokePair(pairId?: string): Promise<void> {
+    const creds = this.#creds.load();
+    const target = pairId ?? creds.pairId;
+    if (!target) return;
+    const dev = creds.devices.find((d) => d.pairId === target);
+    try {
+      if (dev?.refreshToken) await this.#api.revokePair(dev.refreshToken, target, "user requested");
+    } finally {
+      this.#creds.removeDevice(target);
+      const next = this.#creds.load();
+      if (next.pairId && next.refreshToken && next.pairId !== target) {
+        // 移除了当前设备：自动切到剩余设备（spec §7.3），重新就绪
+        this.#stopSse();
+        this.store.reset();
+        this.#pairs = [];
+        this.#workspaces = [];
+        this.#dirs = [];
+        this.#setPhase("booting");
+        await this.#ensureReady();
+      } else {
+        this.#stopSse();
+        this.store.reset();
+        this.#setPhase("need-pair");
+      }
+    }
+  }
+
   // ── 配对 ────────────────────────────────────────────────────
 
   async claim(code: string, deviceName: string): Promise<void> {
@@ -332,6 +391,8 @@ export class AppController {
     await this.#refreshWorkspaces(pairToken);
     await this.#refreshTasks(pairToken);
     this.#startSse(pairToken);
+    // 就绪后同步「同一台手机配过的全部 PC」（增量信息，不阻塞、失败静默，§6.2）
+    void this.#refreshDevices();
   }
 
   #startSse(pairToken: string): void {
@@ -465,6 +526,7 @@ export class AppController {
    */
   async resync(taskId?: string): Promise<void> {
     await this.refresh();
+    void this.#refreshDevices(); // SSE 重连/回前台：同步设备表（§6.2）
     const { pairToken, pairId } = this.#creds.load();
     if (!pairToken || !pairId) throw new Error("配对不可用");
     if (taskId) this.#cursors[taskId] ??= 0;
@@ -514,6 +576,36 @@ export class AppController {
     if (this.#approvalTimer) clearInterval(this.#approvalTimer);
     // pi 的审批 90s 就自行 resolve 了，弹窗过点必须自己收掉
     this.#approvalTimer = setInterval(() => this.store.sweepApprovals(), 5_000);
+  }
+
+  /**
+   * 刷新「同一台手机配过的全部 PC」（/pair/list）并同步进本地凭据。
+   * 启动/重连/配对新设备后调用（spec §6.2）；失败静默——列表是增量信息，
+   * 不影响当前设备的控制（设备状态权威在云端，下次启动再拉）。
+   */
+  async #refreshDevices(): Promise<void> {
+    const { refreshToken } = this.#creds.load();
+    if (!refreshToken) return;
+    try {
+      const { pairs } = await this.#api.pairList(refreshToken);
+      if (!pairs.length) return;
+      // 设备名/在线位是云端权威，本地只展示：已知的设备同步新名字
+      for (const p of pairs) {
+        const existing = this.#creds.load().devices.find((d) => d.pairId === p.pairId);
+        if (existing && p.device?.name && p.device.name !== existing.device.name) {
+          this.#creds.upsertDevice({ ...existing, device: { ...existing.device, name: p.device.name } });
+        }
+      }
+      // 已撤销/拒绝/过期的 pair 从本地移除（含当前设备 → 自动落到下一台，spec §7.3）
+      for (const d of [...this.#creds.load().devices]) {
+        const p = pairs.find((x) => x.pairId === d.pairId);
+        if (!p || p.status === "revoked" || p.status === "rejected" || p.status === "expired") {
+          this.#creds.removeDevice(d.pairId);
+        }
+      }
+    } catch {
+      /* 增量信息，失败不阻断 */
+    }
   }
 
   async #refreshWorkspaces(pairToken: string): Promise<void> {
@@ -659,19 +751,6 @@ export class AppController {
 
     await this.#api.respondUi(pairToken, pairId, body);
     this.store.clearApproval(approval.requestId);
-  }
-
-  async revokePair(): Promise<void> {
-    const { refreshToken, pairId } = this.#creds.load();
-    if (!pairId) return;
-    try {
-      if (refreshToken) await this.#api.revokePair(refreshToken, pairId, "user requested");
-    } finally {
-      this.#stopSse();
-      this.#creds.patch({ pairId: undefined, refreshToken: undefined, pairToken: undefined });
-      this.store.reset();
-      this.#setPhase("need-pair");
-    }
   }
 
   /**

@@ -142,13 +142,23 @@ export class CredentialStore {
 
   // ── multi-device 写入口（MD3 切设备会用）────────────────────────
 
-  /** 新增或覆盖一台已配对 PC 的凭据。 */
+  /** 新增或更新一台已配对 PC 的凭据。
+   *  已存在时只刷新设备名/deviceId（来自云端），**不覆盖**本地已有的
+   *  refreshToken——云端 /pair/list 不返回 token，本地凭据是权威的。 */
   upsertDevice(dev: PairCredential): StoredCredentials {
     const next = normalize(this.load());
     const idx = next.devices.findIndex((d) => d.pairId === dev.pairId);
-    if (idx >= 0) next.devices[idx] = { ...next.devices[idx], ...dev };
-    else next.devices.push(dev);
-    // 首次配对：默认把新设备设为当前控制目标
+    if (idx >= 0) {
+      const cur = next.devices[idx]!;
+      next.devices[idx] = {
+        ...cur,
+        // 云端不返回 token：只有本地没有时才用传入的，避免把 refreshToken 冲成空
+        refreshToken: cur.refreshToken || dev.refreshToken,
+        device: { deviceId: dev.device.deviceId || cur.device.deviceId, name: dev.device.name || cur.device.name },
+      };
+    } else {
+      next.devices.push({ ...dev });
+    }
     if (!next.activePairId) next.activePairId = dev.pairId;
     return this.save(projectActive(next));
   }
@@ -231,7 +241,9 @@ export class CredentialStore {
  * 投影缺失/失效（例如 v2 刚写入未带投影、unpair 清了当前设备凭据）时，
  * 一律从 active device 重算（projectActive）——投影是派生值，devices 才是真相源。 */
 function normalize(input: StoredCredentials): StoredCredentials {
-  const devices = Array.isArray(input.devices) ? [...input.devices] : [];
+  // 无 refreshToken 的条目无效（claim 后批准前不算已配对；/pair/list 的新增条目
+  // 本地还没 token）→ 清掉，避免投影/列表里出现「有名字但无法用」的幽灵设备
+  const devices = (Array.isArray(input.devices) ? input.devices : []).filter((d) => d.refreshToken);
   const next: StoredCredentials = {
     ...input,
     devices,

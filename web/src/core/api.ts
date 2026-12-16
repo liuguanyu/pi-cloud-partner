@@ -134,6 +134,14 @@ export class ApiClient {
     return this.#json("GET", "/pair/current", { kind: "bearer", token: refreshToken }, undefined);
   }
 
+  /**
+   * 同一台手机（claimant）配过的全部 PC（docs/MULTI-DEVICE.md §6.1）。
+   * 用任一该手机的 refreshToken 查；设备切换 UI 的数据源。
+   */
+  pairList(refreshToken: string): Promise<{ pairs: PairView[] }> {
+    return this.#json("GET", "/pair/list", { kind: "bearer", token: refreshToken }, undefined);
+  }
+
   revokePair(refreshToken: string, pairId: string, reason?: string): Promise<{ status: string }> {
     return this.#json("POST", "/pair/revoke", { kind: "bearer", token: refreshToken }, { pairId, reason });
   }

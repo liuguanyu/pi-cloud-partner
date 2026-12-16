@@ -25,7 +25,7 @@ export interface BridgeApi {
     cancelTask(taskId: string): Promise<void>;
     focusTask(taskId: string | null): Promise<void>;
     answer(approval: UiRequestPayload & { taskId: string }, decision: "approve" | "deny" | { value: unknown }): Promise<void>;
-    revokePair(): Promise<void>;
+    revokePair(pairId?: string): Promise<void>;
     unpair(): Promise<void>;
     loadHistory(taskId: string, refresh?: boolean): Promise<void>;
     loadOlderHistory(taskId: string): Promise<void>;
@@ -33,6 +33,8 @@ export interface BridgeApi {
     refreshWorkspaces(): Promise<void>;
     resync(taskId?: string): Promise<void>;
     refresh(): Promise<void>;
+    /** 切换当前控制目标（spec §7.2/§7.3，MD4 UI 用） */
+    switchDevice(pairId: string): Promise<void>;
   };
 }
 
@@ -73,7 +75,7 @@ export function useBridge(): BridgeApi {
       cancelTask: (taskId) => app.cancelTask(taskId),
       focusTask: (taskId) => app.focusTask(taskId),
       answer: (approval, decision) => app.answerApproval(approval, decision),
-      revokePair: () => app.revokePair(),
+      revokePair: (pairId?) => app.revokePair(pairId),
       unpair: () => app.unpair(),
       loadHistory: (taskId, refresh) => app.loadHistory(taskId, refresh),
       loadOlderHistory: (taskId) => app.loadOlderHistory(taskId),
@@ -81,6 +83,7 @@ export function useBridge(): BridgeApi {
       refreshWorkspaces: () => app.refreshWorkspaces(),
       resync: (id) => app.resync(id),
       refresh: () => app.refresh(),
+      switchDevice: (pairId) => app.switchDevice(pairId),
     },
   };
 }
