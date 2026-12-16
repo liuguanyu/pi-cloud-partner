@@ -464,7 +464,7 @@ footer .attach { padding:0; width:36px; height:40px; font-size:20px; }
 .working {
   position: absolute; left: 14px; top: 0;
   transform: translateY(-50%);
-  display: flex; align-items: center;
+  display: flex; align-items: center; gap: 0.5em;
   padding: 0 8px; background: var(--bg-soft);
   color: var(--fg-dim);
   font-size: 12px; line-height: 1.2;
