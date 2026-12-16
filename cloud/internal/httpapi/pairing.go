@@ -275,6 +275,35 @@ func (s *Server) handlePairCurrent(w http.ResponseWriter, r *http.Request) {
 	s.fail(w, errUnauthorized)
 }
 
+// handlePairList：手机多设备列表（docs/MULTI-DEVICE.md §6.1）。
+// 任一该「手机」的 refreshToken 都能查。注意分组键是 claimant_id（手机自生成
+// 并持久化的客户端实例标识）而不是 pair.user_id —— L1 里 user 是「设备主人」
+// （每台 PC 各一个），同一台手机配的多台 PC 分属不同 user。claimant 为空
+// （老客户端/未持久化）时查不到任何 pair → 401。
+func (s *Server) handlePairList(w http.ResponseWriter, r *http.Request) {
+	plain, ok := authBearer(r)
+	if !ok {
+		s.fail(w, errUnauthorized)
+		return
+	}
+	tok, err := s.cfg.Store.TokenByHash(r.Context(), auth.Hash(plain))
+	if err != nil || tok.Revoked() || tok.Expired(s.cfg.Now()) || tok.Kind != model.TokenRefresh {
+		s.fail(w, errUnauthorized)
+		return
+	}
+	pair, err := s.cfg.Store.PairByID(r.Context(), tok.SubjectID)
+	if err != nil || pair.ClaimantID == "" {
+		s.fail(w, errUnauthorized)
+		return
+	}
+	pairs, err := s.cfg.Store.PairsByClaimant(r.Context(), pair.ClaimantID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pairs": s.pairViews(r, pairs)})
+}
+
 // handleSession：refreshToken 换 12h pairToken（幂等，可反复换）。
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	plain, ok := authBearer(r)

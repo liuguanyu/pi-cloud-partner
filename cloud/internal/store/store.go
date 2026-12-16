@@ -54,6 +54,9 @@ type Store interface {
 	PairByID(ctx context.Context, id model.ID) (model.Pair, error)
 	ActivePairByDevice(ctx context.Context, deviceID model.ID) (*model.Pair, error)
 	PairsByUser(ctx context.Context, userID model.ID) ([]model.Pair, error)
+	// PairsByClaimant 查「同一台手机」配过的全部 pair（claimant_id 由手机持久化，
+	// docs/MULTI-DEVICE.md §6.1）。claimant_id 可为空（老客户端/未持久化）→ 返回空。
+	PairsByClaimant(ctx context.Context, claimantID string) ([]model.Pair, error)
 	PairsByDevice(ctx context.Context, deviceID model.ID) ([]model.Pair, error)
 	SetPairStatus(ctx context.Context, id model.ID, status model.PairStatus, now int64, revokedBy model.RevokedBy) error
 	// SetPairUser 在 approve 时把设备主人绑定到 pair

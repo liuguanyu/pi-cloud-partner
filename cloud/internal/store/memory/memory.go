@@ -270,6 +270,18 @@ func (s *Store) PairsByUser(_ context.Context, userID model.ID) ([]model.Pair, e
 	return out, nil
 }
 
+func (s *Store) PairsByClaimant(_ context.Context, claimantID string) ([]model.Pair, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]model.Pair, 0, 4)
+	for _, p := range s.pairs {
+		if p.ClaimantID == claimantID {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) PairsByDevice(_ context.Context, deviceID model.ID) ([]model.Pair, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

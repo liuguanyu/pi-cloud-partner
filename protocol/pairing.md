@@ -106,6 +106,11 @@ POST /pair/revoke            Authorization: Bearer <mobileAuth> | Device <device
 
 ```
 GET /pair/current            → { pairId, status, mobile:{deviceName,lastSeen}, device:{...} }
+
+GET /pair/list               → { pairs: [{ pairId, status, device:{deviceId,name,online}, lastSeenAt? }] }
+                               Bearer <任一该 user 的 refreshToken>；返回该 user 全部 pairs（created_at DESC）。
+                               手机多设备列表用（spec：docs/MULTI-DEVICE.md §6.1）。
+                               未 claim（user_id NULL）的 pair 无属主，401；限速同 /pair/session。
 ```
 
 ## 4. 唯一性规则（**单向**，注意方向）

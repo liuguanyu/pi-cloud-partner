@@ -3,7 +3,7 @@
 // 端点分组（与 protocol/pairing.md、control.md 对齐）：
 //
 //	配对    POST /pair/request   /pair/claim   /pair/approve   /pair/reject   /pair/revoke
-//	        GET  /pair/current
+//	        GET  /pair/current   /pair/list
 //	会话    POST /api/session                      refreshToken → pairToken(12h)
 //	上行    POST /api/task/start  /api/task/{id}/input  /api/task/{id}/cancel
 //	        POST /api/task/focus  /api/control      /api/ui/respond
@@ -105,6 +105,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /pair/reject", s.handlePairReject)
 	s.mux.HandleFunc("POST /pair/revoke", s.handlePairRevoke)
 	s.mux.HandleFunc("GET /pair/current", s.handlePairCurrent)
+	s.mux.HandleFunc("GET /pair/list", s.handlePairList)
 
 	// 手机会话
 	s.mux.HandleFunc("POST /api/session", s.handleSession)

@@ -416,7 +416,7 @@ store 不变量：一个 device 同时**只有一个 active pair**（`CreatePair
 | **M1 配对 + 只读** | cloud pairing/ws-hub/sse-hub + `web/m` 只读 | ✅ **后端已完成并本地验证**：`go test ./...` 10 用例绿；实机 11 步流程确认「未批准换 token→403、手机自我批准→401、bridge 离线→503、撤销后 pairToken→401」；MySQL 生成列唯一约束实测拒绝第二个 active pair。`web/m` 前端已完成：Vue3+Vite，手机端真机（Playwright）走通「粘贴令牌 → 输入配对码 → 等批准 → 建任务 → 审批弹层 → 落盘」全流程 |
 | **M2 上行 + 审批** | `task.start/input`、`ui.response`、`control.exec` | ✅ **已端到端跑通**：手机下发任务 → 云 → bridge → pi → write 工具 → 审批经 SSE 回手机 → 批准后落盘 → `task.settled`。**剩余**：`/resume` 的 epoch 跳变校验、审批超时路径实测、worktree 隔离 |
 | **M3 并行 + 稳健** | workspace 锁、worktree、断线续传、容量 | 2 任务并行互不干扰；同 repo worktree 隔离（改文件不互相影响）；断网 60s 重连后 seq 连续无缺口；第 3 个任务显示排队位次 |
-| **M4 推广** | 多设备、审计导出、blob GC、launchd 常驻 | 云端 `pcpd.service` 已上线（systemd 常驻）；**剩余**：一台手机管多台 PC、blob GC、本机 daemon 的 launchd |
+| **M4 推广** | 多设备、审计导出、blob GC、launchd 常驻 | 云端 `pcpd.service` 已上线（systemd 常驻）；**剩余**：一台手机管多台 PC（spec 见 `docs/MULTI-DEVICE.md`）、blob GC、本机 daemon 的 launchd |
 
 ## 9. 风险登记
 

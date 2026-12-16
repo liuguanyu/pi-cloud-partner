@@ -490,6 +490,10 @@ func (s *Store) PairsByUser(ctx context.Context, userID model.ID) ([]model.Pair,
 	return s.queryPairs(ctx, `SELECT `+pairColumns+` FROM pairs WHERE user_id = ? ORDER BY created_at DESC`, userID[:])
 }
 
+func (s *Store) PairsByClaimant(ctx context.Context, claimantID string) ([]model.Pair, error) {
+	return s.queryPairs(ctx, `SELECT `+pairColumns+` FROM pairs WHERE claimant_id = ? ORDER BY created_at DESC`, claimantID)
+}
+
 func (s *Store) PairsByDevice(ctx context.Context, deviceID model.ID) ([]model.Pair, error) {
 	return s.queryPairs(ctx, `SELECT `+pairColumns+` FROM pairs WHERE device_id = ? ORDER BY created_at DESC`, deviceID[:])
 }
