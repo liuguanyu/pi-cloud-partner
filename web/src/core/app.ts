@@ -198,11 +198,13 @@ export class AppController {
     await this.#ensureReady();
   }
 
-  /** 断开当前配对（凭据与本地缓存一起清掉，回到配对页）。 */
+  /** 断开当前配对（清掉当前设备凭据与本地缓存，回到配对页）。
+   *  v2 下只移除当前设备；若还有其它已配对 PC，active 自动落到它（MD4 接入设备切换 UI）。 */
   async unpair(): Promise<void> {
     this.#stopSse();
     this.#stopApprovalPolling();
-    this.#creds.patch({ pairId: undefined, refreshToken: undefined, pairToken: undefined });
+    const current = this.#creds.load().pairId;
+    if (current) this.#creds.removeDevice(current);
     this.store.reset();
     this.#pairs = [];
     this.#workspaces = [];
@@ -223,7 +225,11 @@ export class AppController {
         this.#claimantId(),
         fingerprint,
       );
-      this.#creds.patch({ pairId: result.pairId, refreshToken: result.refreshToken });
+      this.#creds.upsertDevice({
+        pairId: result.pairId,
+        device: { deviceId: "", name: "PC" }, // 暂用占位名；批准后用 pairCurrent 回填真实设备名
+        refreshToken: result.refreshToken,
+      });
       if (result.status === "active") {
         // 同机重配对被云端自动批准（指纹命中）：不用等 PC 点批准，直接就绪
         this.#setPhase("booting");
@@ -250,19 +256,28 @@ export class AppController {
         const mine = pairs.find((p) => p.pairId === pairId);
         if (mine?.status === "active") {
           this.#stopApprovalPolling();
+          // 回填真实 PC 设备名（claim 时只知道手机名）
+          if (mine.device?.name) {
+            this.#creds.upsertDevice({
+              ...this.#creds.load().devices.find((d) => d.pairId === pairId)!,
+              device: { deviceId: mine.device!.deviceId, name: mine.device!.name },
+            });
+          }
+          // 刚配对的是新设备时切过去（spec §8.2）；重配同设备无副作用（幂等）
+          this.#creds.setActiveDevice(pairId);
           await this.#ensureReady();
           return;
         }
         if (mine && (mine.status === "rejected" || mine.status === "revoked" || mine.status === "expired")) {
           this.#stopApprovalPolling();
-          this.#creds.patch({ pairId: undefined, refreshToken: undefined, pairToken: undefined });
+          this.#creds.removeDevice(pairId);
           this.#setPhase("need-pair", `配对${mine.status === "rejected" ? "被拒绝" : "已失效"}，请重新生成配对码`);
           return;
         }
       } catch (error) {
         if (error instanceof ApiError && error.isAuthFailure) {
           this.#stopApprovalPolling();
-          this.#creds.patch({ pairId: undefined, refreshToken: undefined });
+          this.#creds.removeDevice(pairId);
           this.#setPhase("need-pair", "配对凭据已失效，请重新配对");
           return;
         }
@@ -300,7 +315,7 @@ export class AppController {
         this.#creds.patch({ pairToken: session.pairToken, pairTokenExpiresAt: session.expiresAt });
       } catch (error) {
         if (error instanceof ApiError && error.isAuthFailure) {
-          this.#creds.patch({ pairId: undefined, refreshToken: undefined, pairToken: undefined });
+          this.#creds.removeDevice(creds.pairId);
           this.#setPhase("need-pair", "配对已失效，请重新配对");
           return;
         }
@@ -430,7 +445,7 @@ export class AppController {
       this.#refreshTasks(session.pairToken);
     } catch (error) {
       if (error instanceof ApiError && error.isAuthFailure) {
-        this.#creds.patch({ pairId: undefined, refreshToken: undefined, pairToken: undefined });
+        this.#creds.removeDevice(creds.pairId);
         this.#setPhase("need-pair", "配对已失效，请重新扫码");
       } else {
         // 网络问题：SseClient 的退避循环会带着新 token 继续试
