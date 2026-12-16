@@ -165,8 +165,12 @@ interface PairCredential {
 | MD1 | 云端 `GET /pair/list`（按 claimant_id 分组）+ `PairsByClaimant` 双 store 实现 + `idx_claimant` 索引 + 单测 | 同一 claimant 的两台 PC 查到 2 个 pair；不同 claimant 互不可见；无凭据/pairToken/空 claimant 均 401 ✅ **已完成**（2026-12-16） |
 | MD2 | 凭据 v2 + v1 迁移（含坏数据兜底备份）+ app.ts 写凭据路径改走 devices 真相源 | 老用户升级后凭据无损；清 localStorage 后 IndexedDB 自愈仍工作；配第二台 PC 批准成功自动切换 ✅ **已完成**（2026-12-16） |
 | MD3 | `activePairId` 抽象 + 切换流程（SSE 断/连/游标保留/失败回滚）+ `#refreshDevices` 设备表同步 + `revokePair` 支持按 pairId 撤销 | 两台 PC 来回切换，断档事件按游标补齐，无串台 ✅ **已完成**（2026-12-16，逻辑层；UI 在 MD4） |
-| MD4 | 设备切换 UI + 配对页"再配一台" + 撤销入口 | G1/G2/G5 全过 |
-| MD5 | 离线/被撤销边界（§7.3 表全行）+ 通知带 pairId | 按表逐行验证 |
+| MD4 | 设备切换 UI + 配对页"再配一台" + 撤销入口 + 详情顶栏设备名 | G1/G2/G5 全过 ✅ **已完成**（2026-12-16） |
+| MD5 | 离线/被撤销边界（§7.3 表全行）+ 通知带 pairId 点击先切设备 | 按表逐行验证 ✅ **代码完成**（2026-12-16，待真机两台 PC 端到端验证） |
+
+> **验证状态**：MD1 云端单测全过（同 claimant 两台 PC / 不同 claimant 隔离 / 401 三态）；MD2 credential 逻辑 23 断言全过（node 脚本）；
+> MD3/MD4/MD5 通过 vue-tsc + 构建，但 `switchDevice`/通知切台的**端到端行为需要两台已配对 PC 实测**（本机只有 1 台 bridge）。
+> 上线顺序：前端 + 云端同发；旧云端上 `/pair/list` 404 被 `#refreshDevices` 静默吞掉（单设备体验零退化）。
 
 ## 11. 已否决的方案（记录理由）
 

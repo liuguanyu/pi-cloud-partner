@@ -204,7 +204,7 @@ func (s *Server) notify(pair model.ID, env protocol.Envelope) {
 		if err != nil || active.Status != model.PairActive {
 			return
 		}
-		payload, _ := json.Marshal(map[string]string{"title": title, "taskId": env.TaskID})
+		payload, _ := json.Marshal(map[string]string{"title": title, "taskId": env.TaskID, "pairId": protocol.RefPair(pair)})
 		resp, err := webpush.SendNotification(payload, &sub, &webpush.Options{HTTPClient: p.client, Subscriber: "https://lab.leon82.com", VAPIDPrivateKey: p.private, VAPIDPublicKey: p.public, TTL: ttl, Urgency: webpush.UrgencyHigh})
 		if err != nil {
 			s.cfg.Log.Warn("Web Push 发送失败")

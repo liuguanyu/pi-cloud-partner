@@ -27,6 +27,8 @@ const props = defineProps<{
   connected: boolean;
   busy?: boolean;
   error?: string;
+  /** 当前控制哪台 PC（详情顶栏展示，multi-device §8.3） */
+  deviceName?: string;
 }>();
 
 const emit = defineEmits<{
@@ -262,8 +264,10 @@ function resend(block: UserBlock) {
       <button class="back" @click="emit('back')">←</button>
       <div class="dh-main">
         <div class="dh-title" :title="props.task?.title">{{ props.task?.title ?? "…" }}</div>
-        <div v-if="props.task?.workspace" class="dh-dir muted mono" :title="props.task.workspace">
-          {{ shortPath(props.task.workspace) }}
+        <div v-if="props.deviceName || props.task?.workspace" class="dh-sub">
+          <span v-if="props.deviceName" class="dh-device muted">{{ props.deviceName }}</span>
+          <template v-if="props.deviceName && props.task?.workspace"><span class="muted">·</span></template>
+          <span v-if="props.task?.workspace" class="dh-dir muted mono" :title="props.task.workspace">{{ shortPath(props.task.workspace) }}</span>
         </div>
       </div>
       <button class="connection" aria-label="连接与通知" @click="emit('connection')">
@@ -518,7 +522,9 @@ footer .attach { padding:0; width:36px; height:40px; font-size:20px; }
   font-size: 14px; font-weight: 600;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.dh-dir { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dh-dir { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.dh-sub { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.dh-device { font-size: 11px; flex: 0 0 auto; }
 .task-model { font-size: 11px; overflow-wrap: anywhere; }
 .older { min-height: 42px; text-align: center; font-size: 13px; }
 .older button { background: transparent; border: 0; color: var(--accent); }

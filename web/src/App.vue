@@ -9,6 +9,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { bootstrap, useBridge } from "./composables/useBridge.ts";
 import PairingView from "./views/PairingView.vue";
 import ConnectionDialog from "./components/ConnectionDialog.vue";
+import DeviceSwitcher from "./components/DeviceSwitcher.vue";
 import TaskListView from "./views/TaskListView.vue";
 import TaskDetailView from "./views/TaskDetailView.vue";
 import DeviceView from "./views/DeviceView.vue";
@@ -50,6 +51,9 @@ const drawerOpen = ref(false);
 /** 抽屉里点「新任务」时转发给列表页 */
 const composerHint = ref(0);
 
+/** 「再配一台」：保留已有 pair 凭据，进配对页扫码（multi-device §8.2） */
+const addingDevice = ref(false);
+
 watch(drawerOpen, (open) => {
   // 抽屉打开时禁止背景滚动，避免抽屉和列表同时滚（手机上很容易发生）
   document.body.style.overflow = open ? "hidden" : "";
@@ -84,6 +88,13 @@ const activeTaskId = computed(() => {
 });
 
 const activeTask = computed(() => (activeTaskId.value ? state.value.view.byId[activeTaskId.value] : undefined));
+
+/** 详情顶栏显示当前控制哪台 PC（multi-device §8.3） */
+const currentDeviceName = computed(() => {
+  const c = state.value.credentials;
+  const d = c.devices.find((x) => x.pairId === c.activePairId);
+  return d?.device.name;
+});
 const approvals = computed(() => state.value.view.approvals);
 
 const sseLabel = computed(
@@ -143,6 +154,28 @@ onMounted(() => {
   if (!deviceMode.value) bootstrap();
 });
 
+// 多设备（§8.4）：从「某台 PC」的通知点进来 → 若当前控制目标不是它，先切过去再跳详情。
+// 标记由 service worker 在 client 上下文写入（notifications.js），在 bootstrap 前读取。
+const pendingSwitch = (() => {
+  try {
+    const p = localStorage.getItem("pcp.pendingSwitch");
+    if (p) localStorage.removeItem("pcp.pendingSwitch");
+    return p;
+  } catch {
+    return null;
+  }
+})();
+watch(
+  () => state.value.phase,
+  async (phase) => {
+    if (!pendingSwitch || deviceMode.value || phase !== "ready") return;
+    if (state.value.credentials.activePairId !== pendingSwitch) {
+      await run(() => actions.switchDevice(pendingSwitch));
+    }
+  },
+  { immediate: true },
+);
+
 function go(hash: string): void {
   location.hash = hash;
 }
@@ -166,6 +199,15 @@ async function run<T>(fn: () => Promise<T>): Promise<void> {
 function confirmUnpair(): void {
   const ok = window.confirm("断开后这台手机需要重新扫码配对。确定断开？");
   if (ok) void run(() => actions.revokePair());
+}
+
+function handleSwitchDevice(pairId: string): void {
+  void run(() => actions.switchDevice(pairId));
+}
+
+/** 撤销某台设备（DeviceSwitcher 内部已二次确认） */
+function handleRevokeDevice(pairId: string): void {
+  void run(() => actions.revokePair(pairId));
 }
 
 async function handleUpload(files: FileList): Promise<void> {
@@ -226,13 +268,15 @@ async function handleAnswer(
     </div>
 
     <PairingView
-      v-if="state.phase === 'need-pair' || state.phase === 'waiting-approval'"
-      :phase="state.phase"
+      v-if="addingDevice || state.phase === 'need-pair' || state.phase === 'waiting-approval'"
+      :phase="addingDevice ? 'need-pair' : state.phase"
       :pairs="state.pairs"
       :error="actionError ?? state.error"
       :busy="busy"
       :initial-code="initialPairCode"
-      @claim="(code, name) => run(() => actions.claim(code, name))"
+      :can-cancel="addingDevice"
+      @claim="(code, name) => run(async () => { await actions.claim(code, name); addingDevice = false; })"
+      @cancel="addingDevice = false"
     />
 
     <div v-else-if="state.phase === 'booting'" class="booting muted">正在连接…</div>
@@ -249,6 +293,16 @@ async function handleAnswer(
           <span class="drawer-title">任务</span>
           <button class="drawer-close" aria-label="关闭" @click="drawerOpen = false">×</button>
         </div>
+        <!-- 设备切换器（multi-device §8.1）：多台 PC 时在这里切换控制目标 -->
+        <DeviceSwitcher
+          :devices="state.credentials.devices"
+          :active-pair-id="state.credentials.activePairId"
+          :device-online="state.deviceOnline"
+          :busy="busy"
+          @switch="(id) => { handleSwitchDevice(id); drawerOpen = false; }"
+          @add="() => { addingDevice = true; drawerOpen = false; }"
+          @revoke="handleRevokeDevice"
+        />
         <TaskListView
           :tasks="state.view.tasks"
           :workspaces="state.workspaces"
@@ -313,6 +367,7 @@ async function handleAnswer(
         :upload="actions.upload"
         :pair-id="state.credentials.pairId"
         @recreate="handleRecreate"
+        :device-name="currentDeviceName"
         @cancel="run(() => actions.cancelTask(activeTaskId!))"
         @answer="handleAnswer"
       />

@@ -17,10 +17,13 @@ const props = defineProps<{
   busy?: boolean;
   /** 扫码进来时 URL 里带的码，直接预填 */
   initialCode?: string;
+  /** 已配对状态下「再配一台」：显示取消返回（multi-device §8.2） */
+  canCancel?: boolean;
 }>();
 
 const emit = defineEmits<{
   claim: [code: string, deviceName: string];
+  cancel: [];
 }>();
 
 /** 桌面图标（PWA 容器）与 Safari 存储相互独立：给图标场景一句针对性文案 */
@@ -56,7 +59,7 @@ watch(() => props.initialCode, applyInitialCode);
     <PwaHint />
 
     <section v-if="props.phase === 'need-pair'">
-      <h1>输入配对码</h1>
+      <h1>{{ props.canCancel ? "再配一台设备" : "输入配对码" }}</h1>
       <p class="muted">在运行 pi 的那台电脑上打开控制台，生成 6 位配对码。</p>
       <input
         v-model="codeInput"
@@ -72,6 +75,7 @@ watch(() => props.initialCode, applyInitialCode);
       <button class="primary wide" :disabled="!codeReady || props.busy" @click="emit('claim', codeInput, deviceName)">
         申请接管
       </button>
+      <button v-if="props.canCancel" class="wide" :disabled="props.busy" @click="emit('cancel')">取消，返回</button>
       <p v-if="props.error" class="error">{{ props.error }}</p>
       <p class="hint muted">配对码 120 秒有效，一次性。</p>
       <p v-if="isStandalone" class="hint muted standalone-note">

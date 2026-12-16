@@ -46,6 +46,8 @@ export interface AppState {
   capacity?: Capacity;
   pairs: PairView[];
   credentials: StoredCredentials;
+  /** 各设备的 bridge 在线位（pairId → bool），来自 /pair/list（spec §6.2，展示用非权威） */
+  deviceOnline: Record<string, boolean>;
 }
 
 export interface AppControllerOptions {
@@ -108,6 +110,9 @@ export class AppController {
   #gapTick = 0;
   #capacity: Capacity | undefined;
   #pairs: PairView[] = [];
+  #deviceOnline: Record<string, boolean> = {};
+  /** 设备被撤销后自动切台的防重入标志（§7.3） */
+  #reconnectingDevice = false;
   #listeners = new Set<() => void>();
   #pollTimer: ReturnType<typeof setTimeout> | null = null;
   #tasksTimer: ReturnType<typeof setInterval> | null = null;
@@ -147,6 +152,7 @@ export class AppController {
       gapTick: this.#gapTick,
       pairs: this.#pairs,
       credentials: this.#creds.load(),
+      deviceOnline: this.#deviceOnline,
     };
     if (this.#error) state.error = this.#error;
     if (this.#capacity) state.capacity = this.#capacity;
@@ -207,6 +213,7 @@ export class AppController {
     if (current) this.#creds.removeDevice(current);
     this.store.reset();
     this.#pairs = [];
+    this.#deviceOnline = {};
     this.#workspaces = [];
     this.#dirs = [];
     this.#defaultModel = undefined;
@@ -584,11 +591,18 @@ export class AppController {
    * 不影响当前设备的控制（设备状态权威在云端，下次启动再拉）。
    */
   async #refreshDevices(): Promise<void> {
-    const { refreshToken } = this.#creds.load();
+    if (this.#reconnectingDevice) return; // 防重入：切换后 ensureReady 又会调本方法
+    const creds0 = this.#creds.load();
+    const { refreshToken } = creds0;
     if (!refreshToken) return;
+    const previousActive = creds0.pairId;
     try {
       const { pairs } = await this.#api.pairList(refreshToken);
       if (!pairs.length) return;
+      // 在线位（展示用，非权威；权威是 SSE 的 bridge.capacity/在线事件）
+      for (const p of pairs) {
+        this.#deviceOnline[p.pairId] = p.device?.online ?? this.#deviceOnline[p.pairId] ?? false;
+      }
       // 设备名/在线位是云端权威，本地只展示：已知的设备同步新名字
       for (const p of pairs) {
         const existing = this.#creds.load().devices.find((d) => d.pairId === p.pairId);
@@ -602,6 +616,21 @@ export class AppController {
         if (!p || p.status === "revoked" || p.status === "rejected" || p.status === "expired") {
           this.#creds.removeDevice(d.pairId);
         }
+      }
+      // 会话进行中当前设备被移除（PC 侧撤销）→ active 已落到下一台，必须重连 SSE/任务
+      const now = this.#creds.load();
+      if (previousActive && now.pairId && now.pairId !== previousActive && this.#phase === "ready") {
+        this.#reconnectingDevice = true;
+        try {
+          await this.switchDevice(now.pairId);
+        } finally {
+          this.#reconnectingDevice = false;
+        }
+      } else if (previousActive && !now.pairId && this.#phase === "ready") {
+        // 一台不剩（当前设备被撤）→ 回配对页
+        this.#stopSse();
+        this.store.reset();
+        this.#setPhase("need-pair", "当前设备的配对已被撤销");
       }
     } catch {
       /* 增量信息，失败不阻断 */
