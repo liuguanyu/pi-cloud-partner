@@ -280,7 +280,7 @@ function oneSplitRedirects(text: string): { clean: string; targets: string[] } |
   // 注意顺序：2>&1 是 `&1`（& 在数字前），先剥 fd 复制再剥 /dev/null
   text = text
     .replace(/\d*>&\d/g, " ")
-    .replace(/\d?>>\s*\/dev\/null/g, " ");
+    .replace(/\d?>\s*\/dev\/null/g, " ");
   let out = "";
   let quote: '"' | "'" | null = null;
   for (let i = 0; i < text.length; i += 1) {
