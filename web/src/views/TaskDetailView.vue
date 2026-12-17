@@ -422,6 +422,8 @@ function resend(block: UserBlock) {
       <!-- 语音识别中：实时预览 + 错误提示 -->
       <p v-if="speech.listening.value && speech.interim.value" class="speech-preview muted">{{ speech.interim.value }}…</p>
       <p v-if="speech.error.value" class="error">{{ speech.error.value }}</p>
+      <!-- iOS 网页不支持语音识别（平台限制），引导用系统键盘麦克风 -->
+      <p v-if="speech.iosHint.value" class="speech-preview muted">{{ speech.iosHint.value }}</p>
       <div class="composer-bar">
         <!-- 模型选择内嵌：发送前就选好下一轮用什么模型 -->
         <select

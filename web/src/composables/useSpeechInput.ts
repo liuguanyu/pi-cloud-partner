@@ -42,6 +42,17 @@ function getCtor(): SpeechRecognitionCtor | null {
   return (w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null) as SpeechRecognitionCtor | null;
 }
 
+/** iOS（iPhone/iPad/iPod）检测：webkitSpeechRecognition 存在但网页调用必被拒
+ *  （service-not-allowed，Apple 只允许自家 App 调用）→ 按钮不该显示，
+ *  引导用系统键盘麦克风。iPadOS 13+ 默认 Safari UA 含 "Macintosh"，
+ *  需额外用 touch 点数判。 */
+function isIOS(): boolean {
+  const ua = navigator.userAgent;
+  if (/iPhone|iPad|iPod/.test(ua)) return true;
+  // iPadOS 13+ 桌面模式：UA 伪装成 Mac，但触屏 + MaxTouchPoints > 1
+  return /Macintosh/.test(ua) && typeof navigator.maxTouchPoints === "number" && navigator.maxTouchPoints > 1;
+}
+
 export interface UseSpeechInputOptions {
   /** 识别语言，默认 zh-CN */
   lang?: string;
@@ -53,7 +64,9 @@ export interface UseSpeechInputOptions {
 
 export function useSpeechInput(opts: UseSpeechInputOptions = {}) {
   const listening = ref(false);
-  const supported = ref(!!getCtor());
+  // iOS 上 webkitSpeechRecognition 存在但网页调用必被拒（service-not-allowed），
+  // 所以 iOS 直接视为不支持（隐藏按钮，引导用系统键盘麦克风）
+  const supported = ref(!isIOS() && !!getCtor());
   const error = ref<string | null>(null);
   const interim = ref("");
 
@@ -98,7 +111,15 @@ export function useSpeechInput(opts: UseSpeechInputOptions = {}) {
       const code = event.error ?? "unknown";
       // no-speech / aborted 是正常停止或没听到，不算错误
       if (code === "no-speech" || code === "aborted") return;
-      error.value = code === "not-allowed" ? "麦克风权限被拒绝" : `语音识别错误：${code}`;
+      // service-not-allowed：iOS Safari 只允许 Apple 自家 App 调用语音识别，
+      // 第三方网页一律被拒（平台限制，非权限设置问题）→ 给明确指引而非错误码
+      if (code === "service-not-allowed") {
+        error.value = "iOS 网页不支持语音识别，请用输入框键盘上的麦克风键（系统自带语音转文字）";
+      } else if (code === "not-allowed") {
+        error.value = "麦克风权限被拒绝，请在系统设置里允许后重试";
+      } else {
+        error.value = `语音识别错误：${code}`;
+      }
       listening.value = false;
       cleanup();
     };
@@ -143,5 +164,8 @@ export function useSpeechInput(opts: UseSpeechInputOptions = {}) {
     rec = null;
   }
 
-  return { listening, supported, error, interim, start, stop, toggle };
+  /** iOS 上的引导提示（按钮已隐藏，这里告诉用户用键盘麦克风） */
+  const iosHint = ref(isIOS() ? "语音输入请用输入框键盘上的麦克风键（系统自带转文字）" : "");
+
+  return { listening, supported, error, interim, iosHint, start, stop, toggle };
 }
