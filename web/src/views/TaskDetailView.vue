@@ -7,6 +7,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useDraft } from "../composables/useDraft.ts";
+import { useSpeechInput } from "../composables/useSpeechInput.ts";
 import type { BlobRef, TaskInput } from "../core/api.ts";
 import type { UserBlock } from "../core/store.ts";
 import { groupTools, toolSummary } from "../core/groupTools.ts";
@@ -50,6 +51,16 @@ const scroller = ref<HTMLElement | null>(null);
 const { draft, textarea, add, remove, start, clear } = useDraft(
   computed(() => props.pairId + "." + props.task?.taskId), props.upload,
 );
+
+// 语音输入：识别结果追加到输入框（不自动发送，留编辑机会）。
+// 识别期间用户可能手动改了输入框，用「追加」而非「覆盖」避免吃掉手打内容。
+const speech = useSpeechInput({
+  onFinal: (text) => {
+    const cur = draft.value.text;
+    draft.value.text = cur ? cur.replace(/\s+$/, "") + " " + text : text;
+  },
+});
+
 const touch = matchMedia("(pointer: coarse)").matches;
 const filePicker = ref<HTMLInputElement>();
 const rows = computed(() => groupTools(props.task?.blocks ?? [], props.task?.prependedCount));
@@ -408,6 +419,9 @@ function resend(block: UserBlock) {
       </div>
       <p class="model-hint muted" v-if="nextModel">下次发送时切换到 {{ nextModel }}</p>
       <p class="model-hint muted" v-else-if="!terminal">本轮结束后可切换模型</p>
+      <!-- 语音识别中：实时预览 + 错误提示 -->
+      <p v-if="speech.listening.value && speech.interim.value" class="speech-preview muted">{{ speech.interim.value }}…</p>
+      <p v-if="speech.error.value" class="error">{{ speech.error.value }}</p>
       <div class="composer-bar">
         <!-- 模型选择内嵌：发送前就选好下一轮用什么模型 -->
         <select
@@ -430,6 +444,21 @@ function resend(block: UserBlock) {
         >⟳</button>
 
         <button type="button" class="attach" aria-label="添加图片或文件" @click="filePicker?.click()">＋</button>
+        <!-- 语音输入：识别结果追加到输入框，不自动发送（留编辑机会）。
+             不支持的浏览器隐藏；识别中脉动 + 显示 interim 预览 -->
+        <button
+          v-if="speech.supported.value"
+          type="button"
+          class="mic"
+          :class="{ on: speech.listening.value }"
+          :disabled="!resumable && terminal"
+          :title="speech.listening.value ? '停止语音输入' : '语音输入'"
+          :aria-label="speech.listening.value ? '停止语音输入' : '语音输入'"
+          @click="speech.toggle()"
+        >
+          <span v-if="speech.listening.value" class="mic-dot" />
+          {{ speech.listening.value ? "●" : "🎤" }}
+        </button>
         <button
           v-if="!terminal"
           class="stop"
@@ -548,6 +577,21 @@ footer .attach { padding:0; width:36px; height:40px; font-size:20px; }
   border: 1px solid var(--line); background: var(--bg-soft); color: var(--fg);
   font-size: 16px; line-height: 1;
 }
+/* 语音输入按钮：与 ＋/⏹ 同尺寸圆形；识别中红色脉动 */
+.mic {
+  flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line); background: var(--bg-soft); color: var(--fg);
+  font-size: 17px; line-height: 1; padding: 0;
+}
+.mic.on { border-color: var(--err); color: var(--err); }
+.mic-dot {
+  position: absolute; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--err);
+  animation: mic-pulse 1s ease-in-out infinite;
+}
+@keyframes mic-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(1.6); } }
+.speech-preview { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 .send { flex: 0 0 auto; padding: 8px 18px; }
 .model-refresh {
   flex: 0 0 auto; width: 30px; height: 30px; border-radius: 50%;
