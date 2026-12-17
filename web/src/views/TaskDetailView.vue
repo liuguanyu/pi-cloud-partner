@@ -67,8 +67,10 @@ function pasted(event: ClipboardEvent) {
   }
 }
 const nextModel = ref("");
-// 选项只表示下一轮意图，运行后展示电脑确认的模型。
-watch([() => props.task?.taskId, () => props.task?.status], () => { nextModel.value = ""; });
+// 选项表示「下一轮」意图：运行中也可以预选，任务结束、发下一条 follow_up 时生效。
+// 只在「切换到另一个任务」时清空；同一任务 running→settled 的状态变化要保留预选，
+// 否则「运行中选好下一轮模型」这个核心诉求会被状态翻转清掉。
+watch(() => props.task?.taskId, () => { nextModel.value = ""; });
 const modelOptions = computed(() => props.models.filter(m => m !== props.task?.model));
 /** 视口是否贴在底部；只有贴底时才自动跟随新内容 */
 const atBottom = ref(true);
@@ -100,6 +102,9 @@ const canSend = computed(
   () => (!terminal.value || resumable.value) && !!props.task &&
     !!(draft.value.text.trim() || draft.value.files.length) && draft.value.files.every(f => f.blob),
 );
+/** 能否预选「下一轮模型」：运行中（本轮未完，下一条 follow_up 生效）或可续聊时。
+ *  与 canSend 的可用条件一致（not_started/spawn_failed 无法续聊，选了也没用）。 */
+const canPickNextModel = computed(() => !terminal.value || resumable.value);
 /** 中断的任务给一句解释，避免用户以为会话本身坏了 */
 const interruptedHint = computed(
   () => props.task?.status === "interrupted" || props.task?.exitReason === "state_lost",
@@ -401,7 +406,7 @@ function resend(block: UserBlock) {
         </span></span>
       </div>
       </div>
-      <p class="model-hint muted" v-if="nextModel && resumable">下次发送时切换到 {{ nextModel }}</p>
+      <p class="model-hint muted" v-if="nextModel">下次发送时切换到 {{ nextModel }}</p>
       <p class="model-hint muted" v-else-if="!terminal">本轮结束后可切换模型</p>
       <div class="composer-bar">
         <!-- 模型选择内嵌：发送前就选好下一轮用什么模型 -->
@@ -410,7 +415,7 @@ function resend(block: UserBlock) {
           class="model-chip"
           v-model="nextModel"
           aria-label="下一轮模型"
-          :disabled="props.busy || !props.bridgeOnline || !resumable"
+          :disabled="props.busy || !props.bridgeOnline || !canPickNextModel"
         >
           <option value="">{{ props.task.model || "当前模型" }}</option>
           <option v-for="model in modelOptions" :key="model" :value="model">{{ model }}</option>
