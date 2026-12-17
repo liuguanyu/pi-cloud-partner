@@ -12,6 +12,8 @@ const props = defineProps<{
   activePairId?: string;
   /** pairId → 在线位（云端权威，展示用） */
   deviceOnline?: Record<string, boolean>;
+  /** pairId → 审批策略（balanced/strict/yolo），云端权威 */
+  deviceApprovalMode?: Record<string, string>;
   busy?: boolean;
 }>();
 
@@ -19,10 +21,25 @@ const emit = defineEmits<{
   switch: [pairId: string];
   add: [];
   revoke: [pairId: string];
+  /** 切换某台设备的审批策略（yolo 等） */
+  approval: [pairId: string, mode: string];
 }>();
 
 function online(d: PairCredential): boolean {
   return props.deviceOnline?.[d.pairId] ?? false;
+}
+
+function approvalMode(d: PairCredential): string {
+  return props.deviceApprovalMode?.[d.pairId] ?? "balanced";
+}
+
+function toggleYolo(d: PairCredential): void {
+  const next = approvalMode(d) === "yolo" ? "balanced" : "yolo";
+  if (next === "yolo") {
+    const ok = window.confirm(`开启「${d.device.name}」的完全放行（yolo）？\n\n这台电脑上的所有工具调用将不再需要审批。`);
+    if (!ok) return;
+  }
+  emit("approval", d.pairId, next);
 }
 
 function confirmRevoke(d: PairCredential): void {
@@ -40,6 +57,14 @@ function confirmRevoke(d: PairCredential): void {
         <span v-if="d.pairId === activePairId" class="tag">当前</span>
         <button v-else class="go" :disabled="busy" @click="emit('switch', d.pairId)">切换</button>
       </template>
+      <!-- yolo 开关：完全放行（云端权威，实时下发 bridge） -->
+      <button
+        class="yolo"
+        :class="{ on: approvalMode(d) === 'yolo' }"
+        :disabled="busy"
+        :title="approvalMode(d) === 'yolo' ? '关闭完全放行' : '开启完全放行（全部工具调用免审批）'"
+        @click="toggleYolo(d)"
+      >yolo</button>
       <button class="x" :disabled="busy" title="撤销这台设备的配对" @click="confirmRevoke(d)">撤销</button>
     </div>
     <button v-if="!busy" class="add" @click="emit('add')">＋ 添加设备</button>
@@ -83,6 +108,21 @@ function confirmRevoke(d: PairCredential): void {
   flex: 0 0 auto;
   padding: 3px 10px;
   font-size: 12px;
+}
+/* yolo 开关：默认灰，开启后红色高亮（完全放行，警示色） */
+.yolo {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: 10px;
+  color: var(--fg-dim);
+  border-color: var(--line);
+  background: none;
+}
+.yolo.on {
+  color: var(--err);
+  border-color: var(--err);
+  background: rgba(248, 81, 73, 0.12);
 }
 .x {
   flex: 0 0 auto;

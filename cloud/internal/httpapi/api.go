@@ -340,6 +340,47 @@ func (s *Server) handleControl(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
+// handleDeviceApproval：手机远程切换「自己控制的这台设备」的审批策略（yolo 等）。
+// 鉴权 = 该设备的 pair token（只能改自己控制的机器，不能越权改别的）。
+// 变更落库（权威）+ 实时下发 device.approval 帧；bridge 离线时只落库，
+// 重连时随 welcome 重新同步（不丢）。
+func (s *Server) handleDeviceApproval(w http.ResponseWriter, r *http.Request) {
+	pair, err := s.requirePairToken(r, r.URL.Query().Get("pairId"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if err := decode(r, &body); err != nil {
+		s.fail(w, err)
+		return
+	}
+	var mode model.ApprovalMode
+	switch body.Mode {
+	case "", "balanced":
+		mode = model.ApprovalBalanced
+	case "strict":
+		mode = model.ApprovalStrict
+	case "yolo":
+		mode = model.ApprovalYolo
+	default:
+		writeErr(w, http.StatusBadRequest, "bad_request", "mode 只能是 balanced/strict/yolo")
+		return
+	}
+	if err := s.cfg.Store.SetApprovalMode(r.Context(), pair.DeviceID, mode); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.cfg.Log.Info("审批策略变更", "device", pair.DeviceID.String(), "mode", string(mode))
+	// 实时下发；bridge 离线时返回 accepted（已落库，重连随 welcome 同步）
+	aenv, _ := protocol.New(protocol.TypeDeviceApproval, s.cfg.Now()).WithPayload(protocol.DeviceApproval{Mode: string(mode)})
+	aenv.PairID = protocol.RefPair(pair.ID)
+	_ = s.cfg.Hub.Send(pair.DeviceID, aenv) // 离线/满队列都忽略
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mode": string(mode)})
+}
+
 // handleUIRespond：把手机的审批结果回填成 pi 的 extension_ui_response。
 func (s *Server) handleUIRespond(w http.ResponseWriter, r *http.Request) {
 	pair, err := s.requirePairToken(r, r.URL.Query().Get("pairId"))

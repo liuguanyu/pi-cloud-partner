@@ -107,6 +107,17 @@ type User struct {
 	CreatedAt   int64
 }
 
+// ApprovalMode 是 bridge 工具审批策略（docs/MULTI-DEVICE 之后的 yolo 配置）。
+// 权威在云端：手机远程切换、bridge 重连时随 welcome 同步、不依赖本地文件存活。
+// yolo = 全部放行（审批扩展直接短路），其余两档由 bridge 扩展按策略判定。
+type ApprovalMode string
+
+const (
+	ApprovalBalanced ApprovalMode = "balanced" // 默认：只读 + 工作目录内写放行
+	ApprovalStrict   ApprovalMode = "strict"   // 除只读外全问
+	ApprovalYolo     ApprovalMode = "yolo"     // 全部放行（远程授权 = 整台 PC 可信）
+)
+
 type Device struct {
 	ID          ID
 	Name        string
@@ -114,8 +125,10 @@ type Device struct {
 	// OwnerUserID 是这台设备的主人。L1 配对里手机不登录，
 	// approve 时用它的身份给手机签发访问权；首次批准时自动创建/绑定。
 	OwnerUserID *ID
-	LastSeenAt  *int64
-	CreatedAt   int64
+	// ApprovalMode 工具审批策略（手机远程可配，见 ApprovalMode）
+	ApprovalMode ApprovalMode
+	LastSeenAt   *int64
+	CreatedAt    int64
 }
 
 type Pair struct {

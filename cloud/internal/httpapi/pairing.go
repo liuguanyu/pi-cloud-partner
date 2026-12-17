@@ -366,9 +366,10 @@ func (s *Server) pairViews(r *http.Request, pairs []model.Pair) []map[string]any
 		}
 		if dev, err := s.cfg.Store.DeviceByID(r.Context(), p.DeviceID); err == nil {
 			view["device"] = map[string]any{
-				"deviceId": dev.ID.String(),
-				"name":     dev.Name,
-				"online":   s.cfg.Hub.Online(dev.ID),
+				"deviceId":     dev.ID.String(),
+				"name":         dev.Name,
+				"online":       s.cfg.Hub.Online(dev.ID),
+				"approvalMode": string(dev.ApprovalMode),
 			}
 		}
 		if user, err := s.cfg.Store.UserByID(r.Context(), p.UserID); err == nil {

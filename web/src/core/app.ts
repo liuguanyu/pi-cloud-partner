@@ -48,6 +48,8 @@ export interface AppState {
   credentials: StoredCredentials;
   /** 各设备的 bridge 在线位（pairId → bool），来自 /pair/list（spec §6.2，展示用非权威） */
   deviceOnline: Record<string, boolean>;
+  /** 各设备的审批策略（pairId → mode），来自 /pair/list（yolo 配置展示） */
+  deviceApprovalMode: Record<string, string>;
 }
 
 export interface AppControllerOptions {
@@ -111,6 +113,7 @@ export class AppController {
   #capacity: Capacity | undefined;
   #pairs: PairView[] = [];
   #deviceOnline: Record<string, boolean> = {};
+  #deviceApprovalMode: Record<string, string> = {};
   /** 设备被撤销后自动切台的防重入标志（§7.3） */
   #reconnectingDevice = false;
   #listeners = new Set<() => void>();
@@ -153,6 +156,7 @@ export class AppController {
       pairs: this.#pairs,
       credentials: this.#creds.load(),
       deviceOnline: this.#deviceOnline,
+      deviceApprovalMode: this.#deviceApprovalMode,
     };
     if (this.#error) state.error = this.#error;
     if (this.#capacity) state.capacity = this.#capacity;
@@ -277,6 +281,33 @@ export class AppController {
         this.#setPhase("need-pair");
       }
     }
+  }
+
+  /**
+   * 切换「自己控制的某台设备」的审批策略（yolo 等）。
+   * 鉴权 = 该设备的 pairToken（云端校验，只能改自己控制的机器）。
+   * 云端落库 + 实时下发 bridge；bridge 离线时也会落库，重连随 welcome 同步。
+   */
+  async deviceApproval(pairId: string, mode: string): Promise<void> {
+    const creds = this.#creds.load();
+    const dev = creds.devices.find((d) => d.pairId === pairId);
+    if (!dev || !dev.refreshToken) throw new Error("设备未配对");
+    // 当前设备用现成 pairToken；其他设备用它的 refreshToken 现换
+    let pairToken: string | undefined;
+    if (pairId === creds.pairId && this.#creds.hasFreshPairToken(creds)) {
+      pairToken = creds.pairToken;
+    }
+    if (!pairToken) {
+      const session = await this.#api.session(dev.refreshToken, pairId);
+      pairToken = session.pairToken;
+      if (pairId === creds.pairId) {
+        this.#creds.patch({ pairToken: session.pairToken, pairTokenExpiresAt: session.expiresAt });
+      }
+    }
+    const res = await this.#api.deviceApproval(pairToken, pairId, mode);
+    // 本地同步展示位（云端已落库，下次 /pair/list 也会带回，这里先即时更新）
+    this.#deviceApprovalMode[pairId] = res.mode;
+    this.#notify();
   }
 
   // ── 配对 ────────────────────────────────────────────────────
@@ -599,9 +630,10 @@ export class AppController {
     try {
       const { pairs } = await this.#api.pairList(refreshToken);
       if (!pairs.length) return;
-      // 在线位（展示用，非权威；权威是 SSE 的 bridge.capacity/在线事件）
+      // 在线位 + 审批策略（展示用，非权威；权威是 SSE 的 bridge.capacity/在线事件）
       for (const p of pairs) {
         this.#deviceOnline[p.pairId] = p.device?.online ?? this.#deviceOnline[p.pairId] ?? false;
+        if (p.device?.approvalMode) this.#deviceApprovalMode[p.pairId] = p.device.approvalMode;
       }
       // 设备名/在线位是云端权威，本地只展示：已知的设备同步新名字
       for (const p of pairs) {

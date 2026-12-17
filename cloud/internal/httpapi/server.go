@@ -122,6 +122,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/connection", s.handleConnection)
 	s.mux.HandleFunc("POST /api/push", s.handlePush)
 	s.mux.HandleFunc("POST /api/control", s.handleControl)
+	s.mux.HandleFunc("POST /api/device/approval", s.handleDeviceApproval)
 	s.mux.HandleFunc("POST /api/ui/respond", s.handleUIRespond)
 
 	// 事件流 / 长连接

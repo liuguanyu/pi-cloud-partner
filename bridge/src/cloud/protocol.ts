@@ -15,6 +15,7 @@ export {
   type Envelope,
   type BridgeHello,
   type BridgeWelcome,
+  type DeviceApprovalPayload,
   type Capacity,
   type UiRequestPayload,
   type StreamHelloPayload,

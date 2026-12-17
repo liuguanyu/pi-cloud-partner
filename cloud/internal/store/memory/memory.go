@@ -76,6 +76,9 @@ func (s *Store) CreateDevice(_ context.Context, d model.Device) error {
 			return store.ErrConflict
 		}
 	}
+	if d.ApprovalMode == "" {
+		d.ApprovalMode = model.ApprovalBalanced
+	}
 	s.devices[d.ID] = d
 	return nil
 }
@@ -86,6 +89,9 @@ func (s *Store) DeviceByID(_ context.Context, id model.ID) (model.Device, error)
 	d, ok := s.devices[id]
 	if !ok {
 		return model.Device{}, store.ErrNotFound
+	}
+	if d.ApprovalMode == "" {
+		d.ApprovalMode = model.ApprovalBalanced
 	}
 	return d, nil
 }
@@ -98,6 +104,18 @@ func (s *Store) TouchDevice(_ context.Context, id model.ID, now int64) error {
 		return store.ErrNotFound
 	}
 	d.LastSeenAt = &now
+	s.devices[id] = d
+	return nil
+}
+
+func (s *Store) SetApprovalMode(_ context.Context, id model.ID, mode model.ApprovalMode) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, ok := s.devices[id]
+	if !ok {
+		return store.ErrNotFound
+	}
+	d.ApprovalMode = mode
 	s.devices[id] = d
 	return nil
 }

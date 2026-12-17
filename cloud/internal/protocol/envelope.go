@@ -73,6 +73,8 @@ const (
 	TypeStateSnapshot = "state.snapshot"
 	// TypeTaskState 是云端校正后推给手机的任务状态
 	TypeTaskState = "task.state"
+	// TypeDeviceApproval 是设备审批策略变更（手机远程切换 yolo 等）
+	TypeDeviceApproval = "device.approval"
 
 	// 配对相关（cloud → mobile SSE）
 	TypePairApproved  = "pair.approved"
@@ -203,6 +205,14 @@ type BridgeWelcome struct {
 	PairIDs []string `json:"pairIds"`
 	// ServerTime 让 bridge 能估算时钟偏差，事件排序用
 	ServerTime int64 `json:"serverTime"`
+	// ApprovalMode 是这台设备当前的审批策略（bridge 落盘供审批扩展实时读取；
+	// 重连时重新同步，避免本地文件与云端漂移）
+	ApprovalMode string `json:"approvalMode,omitempty"`
+}
+
+// DeviceApproval 是 device.approval 帧的载荷（云 → bridge 实时下发审批策略变更）
+type DeviceApproval struct {
+	Mode string `json:"mode"`
 }
 
 // Capacity 与 protocol/schema/task.json#/definitions/Capacity 对齐。

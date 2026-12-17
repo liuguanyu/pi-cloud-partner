@@ -46,7 +46,7 @@ export interface PairView {
   pairId: string;
   status: string;
   claimIp?: string;
-  device?: { deviceId: string; name: string; online: boolean };
+  device?: { deviceId: string; name: string; online: boolean; approvalMode?: string };
   user?: { userId: string; displayName: string };
 }
 
@@ -144,6 +144,20 @@ export class ApiClient {
 
   revokePair(refreshToken: string, pairId: string, reason?: string): Promise<{ status: string }> {
     return this.#json("POST", "/pair/revoke", { kind: "bearer", token: refreshToken }, { pairId, reason });
+  }
+
+  /**
+   * 切换「自己控制的这台设备」的审批策略（yolo 等）。
+   * 鉴权 = 该设备的 pairToken（只能改自己控制的机器）。
+   * mode: balanced | strict | yolo。云端落库 + 实时下发 bridge。
+   */
+  deviceApproval(pairToken: string, pairId: string, mode: string): Promise<{ status: string; mode: string }> {
+    return this.#json(
+      "POST",
+      `/api/device/approval?pairId=${encodeURIComponent(pairId)}`,
+      { kind: "bearer", token: pairToken },
+      { mode },
+    );
   }
 
   // ── 会话 ──────────────────────────────────────────────────

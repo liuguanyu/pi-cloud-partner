@@ -33,6 +33,8 @@ type Store interface {
 	TouchDevice(ctx context.Context, id model.ID, now int64) error
 	// SetDeviceOwner 绑定设备主人（L1：首次 approve 时自动绑定）
 	SetDeviceOwner(ctx context.Context, id, ownerID model.ID) error
+	// SetApprovalMode 更新设备审批策略（手机远程配置，docs yolo）
+	SetApprovalMode(ctx context.Context, id model.ID, mode model.ApprovalMode) error
 
 	// ── 凭据 ──────────────────────────────────────────────
 	CreateToken(ctx context.Context, t model.Token) error

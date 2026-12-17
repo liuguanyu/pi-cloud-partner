@@ -242,21 +242,22 @@ func (s *Store) UserByID(ctx context.Context, id model.ID) (model.User, error) {
 
 func (s *Store) CreateDevice(ctx context.Context, d model.Device) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO devices (id, name, fingerprint, owner_user_id, last_seen_at, created_at) VALUES (?,?,?,?,?,?)`,
-		d.ID[:], d.Name, d.Fingerprint, nullableIDPtr(d.OwnerUserID), nullInt(d.LastSeenAt), d.CreatedAt)
+		`INSERT INTO devices (id, name, fingerprint, owner_user_id, approval_mode, last_seen_at, created_at) VALUES (?,?,?,?,?,?,?)`,
+		d.ID[:], d.Name, d.Fingerprint, nullableIDPtr(d.OwnerUserID), string(d.ApprovalMode), nullInt(d.LastSeenAt), d.CreatedAt)
 	return wrap(err)
 }
 
 func (s *Store) DeviceByID(ctx context.Context, id model.ID) (model.Device, error) {
 	var (
-		d        model.Device
-		rawID    []byte
-		lastSeen sql.NullInt64
+		d           model.Device
+		rawID       []byte
+		approvalMod string
+		lastSeen    sql.NullInt64
 	)
 	var owner []byte
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name, fingerprint, owner_user_id, last_seen_at, created_at FROM devices WHERE id = ?`, id[:]).
-		Scan(&rawID, &d.Name, &d.Fingerprint, &owner, &lastSeen, &d.CreatedAt)
+		`SELECT id, name, fingerprint, owner_user_id, approval_mode, last_seen_at, created_at FROM devices WHERE id = ?`, id[:]).
+		Scan(&rawID, &d.Name, &d.Fingerprint, &owner, &approvalMod, &lastSeen, &d.CreatedAt)
 	if err != nil {
 		return model.Device{}, wrap(err)
 	}
@@ -266,8 +267,20 @@ func (s *Store) DeviceByID(ctx context.Context, id model.ID) (model.Device, erro
 		copy(ownerID[:], owner)
 		d.OwnerUserID = &ownerID
 	}
+	d.ApprovalMode = model.ApprovalMode(approvalMod)
 	d.LastSeenAt = toPtr(lastSeen)
 	return d, nil
+}
+
+func (s *Store) SetApprovalMode(ctx context.Context, id model.ID, mode model.ApprovalMode) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE devices SET approval_mode = ? WHERE id = ?`, string(mode), id[:])
+	if err != nil {
+		return wrap(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) SetDeviceOwner(ctx context.Context, id, ownerID model.ID) error {

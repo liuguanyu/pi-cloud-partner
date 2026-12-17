@@ -34,6 +34,8 @@ export const Down = {
   uiResponse: "ui.response",
   /** 请求某任务的历史（正文在 bridge 磁盘，云端不存） */
   historyGet: "history.get",
+  /** 设备审批策略变更（手机远程切换 yolo 等；bridge 落盘供审批扩展实时读） */
+  deviceApproval: "device.approval",
 } as const;
 
 /** 上行（bridge → 云） */
@@ -105,6 +107,13 @@ export interface BridgeWelcome {
   version: number;
   pairIds: string[];
   serverTime: number;
+  /** 设备审批策略（重连时重新同步，避免本地文件与云端漂移） */
+  approvalMode?: string;
+}
+
+/** device.approval 帧载荷（云 → bridge 实时下发审批策略变更） */
+export interface DeviceApprovalPayload {
+  mode: string;
 }
 
 export interface Capacity {

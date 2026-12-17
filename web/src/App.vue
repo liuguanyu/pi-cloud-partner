@@ -210,6 +210,11 @@ function handleRevokeDevice(pairId: string): void {
   void run(() => actions.revokePair(pairId));
 }
 
+/** 切换某台设备的审批策略（yolo 等；DeviceSwitcher 内开启 yolo 已二次确认） */
+function handleDeviceApproval(pairId: string, mode: string): void {
+  void run(() => actions.deviceApproval(pairId, mode));
+}
+
 async function handleUpload(files: FileList): Promise<void> {
   const list = taskListRef.value;
   if (!list) return;
@@ -298,10 +303,12 @@ async function handleAnswer(
           :devices="state.credentials.devices"
           :active-pair-id="state.credentials.activePairId"
           :device-online="state.deviceOnline"
+          :device-approval-mode="state.deviceApprovalMode"
           :busy="busy"
           @switch="(id) => { handleSwitchDevice(id); drawerOpen = false; }"
           @add="() => { addingDevice = true; drawerOpen = false; }"
           @revoke="handleRevokeDevice"
+          @approval="handleDeviceApproval"
         />
         <TaskListView
           :tasks="state.view.tasks"

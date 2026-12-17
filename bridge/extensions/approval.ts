@@ -30,7 +30,9 @@
  * 完全放行（yolo）= bridge config 的 "approval": false（不加载本扩展），
  * 作用域是整台 bridge，不是单任务。
  */
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 
 // bg_status 只读查询（后台任务状态），不该问人；bg_cancel 有副作用，仍问。
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls", "bg_status"]);
@@ -79,13 +81,31 @@ function isReadOnlyGit(args: string[]): boolean {
 
 const READ_ONLY_TIMEOUT_MS = 90_000;
 
+/** 读云端下发的审批策略缓存（~/.pi/bridge/approval-mode）；文件缺失/非法返回 null。 */
+function readModeFile(): "balanced" | "strict" | "yolo" | null {
+  try {
+    const f = join(homedir(), ".pi", "bridge", "approval-mode");
+    if (!existsSync(f)) return null;
+    const raw = readFileSync(f, "utf8").trim();
+    return raw === "balanced" || raw === "strict" || raw === "yolo" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function approvalExtension(pi: any): void {
-  const policy = process.env.PCP_APPROVAL_POLICY === "strict" ? "strict" : "balanced";
+  const envPolicy = process.env.PCP_APPROVAL_POLICY === "strict" ? "strict" : "balanced";
 
   pi.on("tool_call", async (event: any, ctx: any) => {
     const toolName = String(event?.toolName ?? "unknown");
     const input = (event?.input ?? {}) as Record<string, unknown>;
     const cwd = typeof ctx?.cwd === "string" ? ctx.cwd : "";
+
+    // 0) 每次调用实时读云端下发的审批策略（yolo 短路）。
+    //    权威在云端，本地文件是 bridge 落盘的生效缓存；切换立即生效不重启。
+    const mode = readModeFile() ?? envPolicy;
+    if (mode === "yolo") return; // 全部放行
+    const policy = mode === "strict" ? "strict" : "balanced";
 
     // 1) 只读工具：直接放行
     if (READ_ONLY_TOOLS.has(toolName)) return;

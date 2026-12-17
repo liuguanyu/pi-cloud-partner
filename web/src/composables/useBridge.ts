@@ -35,6 +35,8 @@ export interface BridgeApi {
     refresh(): Promise<void>;
     /** 切换当前控制目标（spec §7.2/§7.3，MD4 UI 用） */
     switchDevice(pairId: string): Promise<void>;
+    /** 切换某台设备的审批策略（yolo 等；云端权威，实时下发 bridge） */
+    deviceApproval(pairId: string, mode: string): Promise<void>;
   };
 }
 
@@ -84,6 +86,7 @@ export function useBridge(): BridgeApi {
       resync: (id) => app.resync(id),
       refresh: () => app.refresh(),
       switchDevice: (pairId) => app.switchDevice(pairId),
+      deviceApproval: (pairId, mode) => app.deviceApproval(pairId, mode),
     },
   };
 }

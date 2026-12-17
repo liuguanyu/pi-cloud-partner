@@ -192,9 +192,10 @@ func (s *Server) handleBridgeWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	welcome, _ := protocol.New(protocol.TypeBridgeWelcome, s.cfg.Now()).WithPayload(protocol.BridgeWelcome{
-		Version:    protocol.Version,
-		PairIDs:    pairRefs,
-		ServerTime: s.cfg.Now(),
+		Version:      protocol.Version,
+		PairIDs:      pairRefs,
+		ServerTime:   s.cfg.Now(),
+		ApprovalMode: string(dev.ApprovalMode),
 	})
 	if err := writeEnvelope(ctx, conn, welcome); err != nil {
 		return

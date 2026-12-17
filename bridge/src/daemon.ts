@@ -23,6 +23,7 @@ import { InputReceipts } from "./cloud/receipts.ts";
 import { Runner, type TaskRequest } from "./cloud/runner.ts";
 import { startConsole, type ConsoleHandle } from "./local/console.ts";
 import { KeepAwake } from "./local/keepawake.ts";
+import { initApprovalMode, writeApprovalMode, type ApprovalMode } from "./local/approval-mode.ts";
 import { scanWorkspaces, type DirEntry } from "./cloud/dirtree.ts";
 import { materializeBlobs, type BlobRef } from "./cloud/attachments.ts";
 import { createUploader } from "./cloud/blobupload.ts";
@@ -66,6 +67,13 @@ async function main(): Promise<void> {
   }
   if (!cfg.approval) {
     log("警告：approval=false，工具调用不再需要人工确认");
+  }
+
+  // 审批策略：云端权威（手机远程可配 yolo），本地文件只是生效缓存。
+  // 启动时用 config 默认值初始化；连上云端后 welcome/帧会再同步覆盖。
+  if (cfg.approval) {
+    const mode = initApprovalMode(cfg.approvalPolicy as ApprovalMode);
+    log("审批策略（本地缓存，云端会同步）", { mode });
   }
 
   if (onceCheck) {
@@ -310,6 +318,19 @@ async function main(): Promise<void> {
         return;
       }
 
+      case Down.deviceApproval: {
+        // 手机远程切换审批策略（yolo 等）：落盘，审批扩展下次 tool_call 实时读到即生效
+        const payload = (env.payload ?? {}) as { mode?: string };
+        const mode = payload.mode;
+        if (mode !== "balanced" && mode !== "strict" && mode !== "yolo") {
+          log("device.approval 未知 mode，忽略", { mode });
+          return;
+        }
+        writeApprovalMode(mode);
+        log("审批策略已更新（云端下发）", { mode });
+        return;
+      }
+
       case Down.resume:
         // M2：云端自己维护 ring buffer 负责回放，桥接侧暂不处理深缺口
         log("resume 已忽略（云端 ring buffer 负责回放）");
@@ -323,6 +344,16 @@ async function main(): Promise<void> {
   client.start();
   await client.whenOnline();
   log("已连接云端", { pairs: client.welcome?.pairIds.length ?? 0 });
+
+  // welcome 携带当前审批策略（云端权威）：同步落盘，覆盖本地缓存。
+  // 重连/重启后都以此为准，避免本地文件与云端漂移。
+  if (cfg.approval && client.welcome?.approvalMode) {
+    const mode = client.welcome.approvalMode as ApprovalMode;
+    if (mode === "balanced" || mode === "strict" || mode === "yolo") {
+      writeApprovalMode(mode);
+      log("审批策略已同步（welcome）", { mode });
+    }
+  }
 
   // 启动即上报一次容量，手机端好显示 0/2
   client.send(envelope(Up.capacity, { payload: runner.capacity() }));
